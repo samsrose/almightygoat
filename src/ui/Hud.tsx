@@ -381,8 +381,8 @@ export function Hud(props: {
             type="button"
             className="fb-dock-tool icon-only mb-hud-optional"
             onClick={props.onToggleTheme}
-            title={props.theme === 'dark' ? 'Meadow theme' : 'Forest theme'}
-            aria-label={props.theme === 'dark' ? 'Meadow theme' : 'Forest theme'}
+            title={props.theme === 'dark' ? 'Dawn theme' : 'Dusk theme'}
+            aria-label={props.theme === 'dark' ? 'Dawn theme' : 'Dusk theme'}
           >
             {props.theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
           </button>
@@ -494,7 +494,7 @@ export function Hud(props: {
         >
           <div
             style={{
-              background: 'rgba(8, 22, 10, 0.6)',
+              background: 'rgba(26, 11, 46, 0.72)',
               borderRadius: 10,
               padding: '6px 9px',
               display: 'flex',
@@ -586,7 +586,7 @@ export function Hud(props: {
                 : 'Hands'}
           </span>
           {!props.isTouch && (
-            <span style={{ color: '#e2e6dc', fontSize: 11.5, fontWeight: 600 }}>
+            <span style={{ color: '#e9d5ff', fontSize: 11.5, fontWeight: 600 }}>
               {getEquippedActionHint(player.carryingFurniture?.type ?? null, equippedDef)}
             </span>
           )}

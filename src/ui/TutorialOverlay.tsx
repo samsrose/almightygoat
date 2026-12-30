@@ -324,7 +324,7 @@ function OutlinedMouseGraphic(props: {
           {/* Right mouse button highlight fill */}
           <path
             d="M35 6 C43 6 48 9 48 14 L48 22 L35 22 Z"
-            fill={props.rmbPressed ? '#7ee058' : showRmb ? 'rgba(126,224,88,0.55)' : 'rgba(0,0,0,0.22)'}
+            fill={props.rmbPressed ? '#e879f9' : showRmb ? 'rgba(232,121,249,0.55)' : 'rgba(0,0,0,0.22)'}
             style={showRmb && !props.rmbPressed ? { animation: 'mc-mouse-rmb-pulse 1.15s ease-in-out infinite' } : undefined}
           />
           {/* Lower mouse body subtle tint */}
@@ -348,8 +348,8 @@ function OutlinedMouseGraphic(props: {
           )}
           {showRmb && (
             <>
-              <line x1="53" y1="8" x2="57" y2="4" stroke="#7ee058" strokeWidth="2" />
-              <line x1="47" y1="3" x2="49" y2="0" stroke="#7ee058" strokeWidth="2" />
+              <line x1="53" y1="8" x2="57" y2="4" stroke="#e879f9" strokeWidth="2" />
+              <line x1="47" y1="3" x2="49" y2="0" stroke="#e879f9" strokeWidth="2" />
             </>
           )}
         </svg>
@@ -359,7 +359,7 @@ function OutlinedMouseGraphic(props: {
         style={{
           fontSize: 11,
           fontWeight: 700,
-          color: props.highlight === 'rmb' ? '#9cf57a' : '#ffe156',
+          color: props.highlight === 'rmb' ? '#f0abfc' : '#ffe156',
           whiteSpace: 'nowrap',
         }}
       >
@@ -418,15 +418,15 @@ export function TutorialCard(props: {
                   width: active ? 18 : 10,
                   height: 10,
                   borderRadius: 4,
-                  border: '2px solid #0b1a0c',
-                  background: done ? '#6ce048' : active ? '#ffe156' : 'rgba(255,255,255,0.3)',
+                  border: '2px solid #1a0b2e',
+                  background: done ? '#e879f9' : active ? '#ffe156' : 'rgba(255,255,255,0.3)',
                   transition: 'width 140ms ease',
                 }}
               />
             )
           })}
         </div>
-        <span className="fb-mono" style={{ fontSize: 11, color: '#e6f0d8' }}>
+        <span className="fb-mono" style={{ fontSize: 11, color: '#e9d5ff' }}>
           {allDone
             ? `${TUTORIAL_STEPS.length}/${TUTORIAL_STEPS.length} done`
             : `Step ${completedCount + 1} of ${TUTORIAL_STEPS.length}`}
@@ -449,7 +449,7 @@ export function TutorialCard(props: {
               aria-hidden="true"
               style={{ transform: `rotate(${(props.objectiveAngleRad * 180) / Math.PI}deg)` }}
             >
-              <polygon points="13,7 3,2 5,7 3,12" fill="#ffe156" stroke="#0b1a0c" strokeWidth="1.2" />
+              <polygon points="13,7 3,2 5,7 3,12" fill="#ffe156" stroke="#1a0b2e" strokeWidth="1.2" />
             </svg>
             <span>{props.objectiveLabel}</span>
           </span>
@@ -518,7 +518,7 @@ export function TutorialCard(props: {
                   {quick.label}
                 </FbButton>
               )}
-              <button type="button" onClick={props.onDismiss} className="mb-link-button" style={{ color: '#d8e4cc' }}>
+              <button type="button" onClick={props.onDismiss} className="mb-link-button" style={{ color: '#f0abfc' }}>
                 Hide guide
               </button>
             </div>
@@ -660,7 +660,7 @@ export function HelpModal(props: {
             <strong style={{ color: '#ffe156' }}>Swimming &amp; Boats:</strong> Walk into any water to swim (hold Shift to stroke faster), or use a Boat for top speed.
           </div>
           <div>
-            <strong style={{ color: '#ffe156' }}>Tool Progression:</strong> Wood mines Stone → Rock mines Coal &amp; Iron (Cave -1) → Iron mines Gold (Cave -2) → Gold mines Gems (Depths -3) → Gem Pickaxe breaks the Hard Rock sealing the Sky Arena.
+            <strong style={{ color: '#ffe156' }}>Tool Progression:</strong> Wood mines Stone → Rock mines Coal &amp; Iron (Cave -1) → Iron mines Gold (Cave -2) → Gold mines Almighty (Depths -3) → Almighty Pickaxe breaks the Hard Rock sealing the Sky Arena.
           </div>
           <div>
             <strong style={{ color: '#ffe156' }}>Vertical Building:</strong> Place a Sky Ladder to build a Roof +1 deck above ground, then Right-click or press E to climb.

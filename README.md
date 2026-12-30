@@ -45,7 +45,8 @@ Start with `src/game/engine.ts` (the game loop and rules) and
   (`SCORE_RUSH_DURATION_SEC`) in `src/game/engine.ts`.
 - **Art and sound**: every sprite is drawn in code in `src/assets/sprites.ts`
   from the colours in `src/assets/palette.ts`; sounds are synthesised in
-  `src/assets/audio.ts`. Fonts are in `public/fonts/`.
+  `src/assets/audio.ts`. Fonts are in `public/fonts/`. The title screen
+  background is `public/title-backdrop.jpg`.
 
 ## Saves, leaderboards and accounts
 
