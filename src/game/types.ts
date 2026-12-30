@@ -319,6 +319,8 @@ export interface BossEntity {
   dashTargetY: number
   segments: BossSegment[]
   defeated: boolean
+  /** Seconds until a beaten boss returns, in worlds where bosses do. */
+  respawnTimer?: number
   spawnX: number
   spawnY: number
 }
@@ -391,7 +393,6 @@ export interface ActorState {
   handle: string
   displayName: string
   isBot: boolean
-  isLocal: boolean
   botRole?: BotRole
   plane: PlaneId
   x: number
@@ -525,9 +526,17 @@ export interface RemotePeerSnapshot {
   armor: ArmorTier | null
   tunicColor: string
   hairColor: string
+  walkFrame: number
   swinging: boolean
+  hurt: boolean
+  alive: boolean
+  /** Connection lost; they may be back within seconds. */
+  away: boolean
   inBoat: boolean
-  updatedAt: number
+  swimming: boolean
+  carrying: FurnitureType | null
+  heldItem: string | null
+  lightRadius: number
 }
 
 export interface TraderOffer {

@@ -9,6 +9,7 @@ import {
   emptyProfile,
   mergeProfiles,
   normalizeProfile,
+  raiseBests,
   type PlayerProfile,
   type PlayerSettings,
 } from '../game/profile'
@@ -120,7 +121,7 @@ export class ProgressStore {
     // The identity can change after start: Community's sign-in arrives late, or mid-visit.
     gameSdk.subscribe((st) => {
       const id = st.player.userId
-      // Only worker sessions count (guest:…, fb:… or discord:…), not the raw id Community sends first.
+      // Only server sessions count (guest:…, fb:… or discord:…), not the raw id Community sends first.
       const session =
         id.startsWith('guest:') || id.startsWith('fb:') || id.startsWith('discord:')
       if (this.owner && st.ready && session && id !== this.owner) {
@@ -196,41 +197,18 @@ export class ProgressStore {
     this.changed()
   }
 
-  /** Raises bests from a running world. Creative worlds count for nothing. */
+  /** Raises bests from a world running in this browser. */
   recordEngine(engine: GameEngine): void {
-    if (engine.mode === 'creative') return
-    const bests = this.profile.bests
-    let gained = false
-    const raise = (board: BoardId, value: number) => {
-      if (value > bests[board]) {
-        bests[board] = value
-        gained = true
-      }
-    }
-    if (engine.mode === 'survival') {
-      raise('global', engine.player.score)
-      raise('days', engine.day)
-    }
-    raise('depth', -engine.telemetry.deepestPlaneReached)
-    for (const kind of engine.telemetry.bossesSlain) {
-      if (!this.profile.bossesDefeated.includes(kind)) {
-        this.profile.bossesDefeated = [...this.profile.bossesDefeated, kind]
-        gained = true
-      }
-    }
-    raise('bosses', this.profile.bossesDefeated.length)
-    if (gained) {
-      this.changed()
-      void this.submitBests()
-    }
+    if (!raiseBests(this.profile, engine.mode, engine.self)) return
+    this.changed()
+    void this.submitBests()
   }
 
-  recordRushScore(score: number): void {
-    if (score > this.profile.bests.score_rush) {
-      this.profile.bests.score_rush = score
-      this.changed()
-    }
-    void this.submitBests()
+  /** Fetches what a world room recorded for this player. */
+  async refresh(): Promise<void> {
+    await this.adoptIdentity()
+    this.scoresVersion++
+    this.emit()
   }
 
   /** Sends every best the leaderboards have not seen from this session yet. */

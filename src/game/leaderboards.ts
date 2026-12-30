@@ -1,4 +1,4 @@
-// The boards Adventures of the Almighty really records. Shared by the worker (bounds) and the client (labels).
+// The boards Adventures of the Almighty really records. Shared by the server (bounds) and the client (labels).
 
 export type BoardId = 'global' | 'score_rush' | 'bosses' | 'depth' | 'days'
 
@@ -8,7 +8,7 @@ export interface BoardDef {
   label: string
   /** One line under the tabs saying what the board ranks. */
   ranks: string
-  /** Largest value the worker accepts; anything above is refused. */
+  /** Largest value the server accepts; anything above is refused. */
   max: number
 }
 
@@ -39,7 +39,7 @@ export function formatBoardValue(board: BoardId, value: number): string {
   return value.toLocaleString()
 }
 
-/** Whole, in-range value for a board, or null when the worker must refuse it. */
+/** Whole, in-range value for a board, or null when the server must refuse it. */
 export function checkBoardValue(board: BoardId, raw: unknown): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw)) return null
   if (raw < 1 || raw > getBoard(board).max) return null

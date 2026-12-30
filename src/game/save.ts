@@ -5,7 +5,9 @@
 
 import type { GameEngine } from './engine'
 import { getItemDef } from './items'
+import type { PlayerSeat } from './player-seat'
 import { SLOT_RE, type WorldSummary } from './profile'
+import { packEdits, unpackEdits } from './tile-codec'
 import {
   PLANES,
   WORLD_SIZE,
@@ -14,7 +16,6 @@ import {
   type GameMode,
   type InventoryItem,
   type PlaneId,
-  type TileId,
 } from './types'
 
 export const SAVE_VERSION = 1
@@ -76,43 +77,15 @@ export function isPrivateSlot(slot: string): boolean {
   return slot.endsWith('.solo')
 }
 
-// Each edit packs into 3 bytes: plane index (4 bits), x (7), y (7), tile (6).
+/** Packed tile edits against the generated world. */
 export function packTiles(engine: GameEngine): string {
-  const world = engine.world
-  const bytes: number[] = []
-  for (const d of world.exportDiffs()) {
-    const pi = PLANES.indexOf(d.plane)
-    if (pi < 0) continue
-    if (world.generated.planes[d.plane][d.ty * WORLD_SIZE + d.tx] === d.tile) continue
-    const packed = (pi << 20) | (d.tx << 13) | (d.ty << 6) | (d.tile & 63)
-    bytes.push((packed >> 16) & 255, (packed >> 8) & 255, packed & 255)
-  }
-  let bin = ''
-  for (let i = 0; i < bytes.length; i += 4096) {
-    bin += String.fromCharCode(...bytes.slice(i, i + 4096))
-  }
-  return btoa(bin)
+  return packEdits(engine.world)
 }
 
 export function unpackTiles(engine: GameEngine, packed: string): number {
-  let bin: string
-  try {
-    bin = atob(packed)
-  } catch {
-    return 0
-  }
-  let applied = 0
-  for (let i = 0; i + 2 < bin.length; i += 3) {
-    const v = (bin.charCodeAt(i) << 16) | (bin.charCodeAt(i + 1) << 8) | bin.charCodeAt(i + 2)
-    const plane = PLANES[(v >> 20) & 15]
-    const tx = (v >> 13) & 127
-    const ty = (v >> 6) & 127
-    const tile = (v & 63) as TileId
-    if (plane === undefined || tx >= WORLD_SIZE || ty >= WORLD_SIZE) continue
-    engine.world.setTile(plane, tx, ty, tile)
-    applied++
-  }
-  return applied
+  const edits = unpackEdits(packed)
+  engine.world.applyDiffs(edits)
+  return edits.length
 }
 
 function cleanInventory(items: InventoryItem[]): WorldSave['player']['inventory'] {
@@ -142,17 +115,34 @@ function restoreInventory(rows: WorldSave['player']['inventory']): InventoryItem
 }
 
 export function snapshotWorld(engine: GameEngine, slot: string): WorldSave {
-  const p = engine.player
-  const t = engine.telemetry
-  const save: WorldSave = {
+  const save = snapshotSeat(engine, engine.self, slot)
+  if (isPrivateSlot(slot)) {
+    save.tiles = packTiles(engine)
+    save.furniture = copyFurniture(engine.world.furniture)
+  }
+  return save
+}
+
+export function copyFurniture(furniture: FurnitureEntity[]): FurnitureEntity[] {
+  return furniture.map((f) => ({
+    ...f,
+    chestItems: f.chestItems ? f.chestItems.map((it) => ({ ...it })) : undefined,
+  }))
+}
+
+/** Everything that belongs to one player, without the world around them. */
+export function snapshotSeat(engine: GameEngine, seat: PlayerSeat, slot: string): WorldSave {
+  const p = seat.actor
+  const t = seat.telemetry
+  return {
     v: SAVE_VERSION,
     slot,
     worldId: engine.worldId,
     mode: engine.mode,
     seed: engine.world.seed,
     savedAt: Date.now(),
-    playSec: Math.round(engine.playSec),
-    day: engine.day,
+    playSec: Math.round(seat.playSec),
+    day: seat.day,
     dayTime01: Math.round(engine.dayTime01 * 1000) / 1000,
     player: {
       plane: p.alive ? p.plane : p.spawnPlane,
@@ -168,7 +158,7 @@ export function snapshotWorld(engine: GameEngine, slot: string): WorldSave {
       inventory: cleanInventory(p.inventory),
       carrying: p.carryingFurniture ? { ...p.carryingFurniture } : null,
     },
-    quests: engine.quests.map((q) => [q.id, q.progress, q.completed ? 1 : 0]),
+    quests: seat.quests.map((q) => [q.id, q.progress, q.completed ? 1 : 0]),
     bossesDefeated: engine.bosses.filter((b) => b.defeated).map((b) => b.kind),
     frostTitanRespawnSec: Math.round(engine.frostTitanRespawnTimer),
     telemetry: {
@@ -184,14 +174,6 @@ export function snapshotWorld(engine: GameEngine, slot: string): WorldSave {
       openedCraft: t.openedCraft,
     },
   }
-  if (isPrivateSlot(slot)) {
-    save.tiles = packTiles(engine)
-    save.furniture = engine.world.furniture.map((f) => ({
-      ...f,
-      chestItems: f.chestItems ? f.chestItems.map((it) => ({ ...it })) : undefined,
-    }))
-  }
-  return save
 }
 
 function asPlane(v: unknown, fallback: PlaneId): PlaneId {
@@ -202,32 +184,58 @@ function finite(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback
 }
 
+function saveFits(engine: GameEngine, save: WorldSave | null): save is WorldSave {
+  return Boolean(
+    save && save.v === SAVE_VERSION && save.mode === engine.mode && save.worldId === engine.worldId,
+  )
+}
+
+/** Saved furniture made safe to place, with ids that nothing else in the world uses. */
+export function restoreFurniture(engine: GameEngine, saved: FurnitureEntity[]): FurnitureEntity[] {
+  return saved
+    .filter((f) => f && typeof f.type === 'string')
+    .map((f) => ({
+      ...f,
+      id: engine.nextId('f'),
+      plane: asPlane(f.plane, 0),
+      tx: Math.max(0, Math.min(WORLD_SIZE - 1, Math.floor(finite(f.tx, 0)))),
+      ty: Math.max(0, Math.min(WORLD_SIZE - 1, Math.floor(finite(f.ty, 0)))),
+      chestItems: Array.isArray(f.chestItems)
+        ? restoreInventory(cleanInventory(f.chestItems))
+        : undefined,
+    }))
+}
+
 /** Puts a saved world back into a freshly built engine. False when the save does not fit it. */
 export function restoreWorld(engine: GameEngine, save: WorldSave): boolean {
-  if (!save || save.v !== SAVE_VERSION || save.mode !== engine.mode) return false
-  if (save.worldId !== engine.worldId) return false
-  const priv = isPrivateSlot(save.slot)
-  if (priv && save.seed !== engine.world.seed) return false
-
-  if (priv) {
+  if (!saveFits(engine, save)) return false
+  if (isPrivateSlot(save.slot)) {
+    if (save.seed !== engine.world.seed) return false
     if (typeof save.tiles === 'string') unpackTiles(engine, save.tiles)
     if (Array.isArray(save.furniture)) {
-      engine.world.furniture = save.furniture
-        .filter((f) => f && typeof f.type === 'string')
-        .map((f, i) => ({
-          ...f,
-          id: `fs_${i}`,
-          plane: asPlane(f.plane, 0),
-          tx: Math.max(0, Math.min(WORLD_SIZE - 1, Math.floor(finite(f.tx, 0)))),
-          ty: Math.max(0, Math.min(WORLD_SIZE - 1, Math.floor(finite(f.ty, 0)))),
-          chestItems: Array.isArray(f.chestItems)
-            ? restoreInventory(cleanInventory(f.chestItems))
-            : undefined,
-        }))
+      engine.world.furniture = restoreFurniture(engine, save.furniture)
     }
   }
+  restoreSeat(engine, engine.self, save)
 
-  const p = engine.player
+  const defeated = new Set(save.bossesDefeated ?? [])
+  for (const boss of engine.bosses) {
+    if (defeated.has(boss.kind)) {
+      boss.defeated = true
+      boss.hp = 0
+    }
+  }
+  engine.frostTitanRespawnTimer = Math.max(0, finite(save.frostTitanRespawnSec, 0))
+  if (engine.mode !== 'tutorial') {
+    engine.dayTime01 = Math.max(0, Math.min(0.999, finite(save.dayTime01, engine.dayTime01)))
+  }
+  return true
+}
+
+/** Gives a player back what they had. False when the save belongs to another world. */
+export function restoreSeat(engine: GameEngine, seat: PlayerSeat, save: WorldSave | null): boolean {
+  if (!saveFits(engine, save)) return false
+  const p = seat.actor
   const sp = save.player
   const inventory = restoreInventory(sp.inventory ?? [])
   if (inventory.length > 0) p.inventory = inventory
@@ -249,26 +257,17 @@ export function restoreWorld(engine: GameEngine, save: WorldSave): boolean {
     p.spawnY = finite(sp.spawn[2], p.spawnY)
   }
   p.carryingFurniture = sp.carrying && typeof sp.carrying.type === 'string'
-    ? { ...sp.carrying, id: 'fs_carried' }
+    ? { ...sp.carrying, id: engine.nextId('f') }
     : null
 
   for (const [id, progress, done] of save.quests ?? []) {
-    const q = engine.quests.find((c) => c.id === id)
+    const q = seat.quests.find((c) => c.id === id)
     if (!q) continue
     q.progress = Math.max(0, Math.min(q.target, Math.round(finite(progress, 0))))
     q.completed = done === 1
   }
 
-  const defeated = new Set(save.bossesDefeated ?? [])
-  for (const boss of engine.bosses) {
-    if (defeated.has(boss.kind)) {
-      boss.defeated = true
-      boss.hp = 0
-    }
-  }
-  engine.frostTitanRespawnTimer = Math.max(0, finite(save.frostTitanRespawnSec, 0))
-
-  const t = engine.telemetry
+  const t = seat.telemetry
   const st = save.telemetry
   if (st) {
     t.deepestPlaneReached = asPlane(st.deepest, 0)
@@ -283,11 +282,8 @@ export function restoreWorld(engine: GameEngine, save: WorldSave): boolean {
     t.openedCraft = st.openedCraft === true
   }
 
-  engine.day = Math.max(0, Math.round(finite(save.day, 0)))
-  engine.playSecBase = Math.max(0, finite(save.playSec, 0))
-  if (engine.mode !== 'tutorial') {
-    engine.dayTime01 = Math.max(0, Math.min(0.999, finite(save.dayTime01, engine.dayTime01)))
-  }
+  seat.day = Math.max(0, Math.round(finite(save.day, 0)))
+  seat.playSec = Math.max(0, finite(save.playSec, 0))
   return true
 }
 

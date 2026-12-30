@@ -1,8 +1,7 @@
 // Shared Discord command definitions for launching the Activity.
 // Docs: https://docs.discord.com/developers/interactions/application-commands
 //
-// Used by the server (registers the commands with Discord) and by the worker
-// (answers signed interactions).
+// Used to register the commands with Discord and to answer signed interactions.
 
 export const DISCORD_COMMAND_TYPE = {
   /** Slash command typed in chat, e.g. /goat. */

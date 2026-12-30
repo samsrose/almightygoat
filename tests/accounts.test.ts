@@ -1,14 +1,14 @@
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { emptyProfile } from '../src/game/profile'
-import { createWorkerApp, type WorkerEnv } from '../src/worker/index'
+import type { ServerEnv } from '../src/server/api/index'
 import {
   FREEBUFF_GAME_TOKEN_ISSUER,
   FREEBUFF_GAME_TOKEN_TYP,
   type PublicRsaJwk,
-} from '../src/worker/verify-game-token'
-import { createSqliteD1 } from './support/sqlite-d1'
+} from '../src/server/api/verify-game-token'
+import { createTestApi, createTestDatabase, serveTestSite } from './support/server'
 
-const SITE = 'https://minicraft-skyward.freebuff.site'
+const SITE = 'https://webprojecthosting.com'
 
 function b64url(bytes: Uint8Array): string {
   let bin = ''
@@ -53,11 +53,11 @@ async function bridgeToken(claims: { sub: string; handle: string; name: string }
 }
 
 function setup() {
-  const app = createWorkerApp({ jwks: { keys: [publicJwk] } })
-  const env: WorkerEnv = {
+  const app = createTestApi({ jwks: { keys: [publicJwk] } })
+  const env: ServerEnv = {
     APP_ORIGIN: SITE,
-    DB: createSqliteD1().db,
-    ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
+    db: createTestDatabase(),
+    serveSite: serveTestSite,
   }
   const call = async (method: string, path: string, opts: { token?: string; body?: unknown } = {}) => {
     const headers: Record<string, string> = { Origin: SITE }

@@ -11,6 +11,7 @@ import {
   WORLD_SIZE,
   type ActorState,
   type PlaneId,
+  type RemotePeerSnapshot,
 } from './types'
 import { getTileLightRadius, isWaterTile } from './world'
 
@@ -60,6 +61,24 @@ interface CachedChunk {
   canvas: HTMLCanvasElement
   rev: number
 }
+
+/** What it takes to draw a person, whether they play here, elsewhere or are a bot. */
+type BodyLook = Pick<
+  RemotePeerSnapshot,
+  | 'x'
+  | 'y'
+  | 'dir'
+  | 'armor'
+  | 'tunicColor'
+  | 'hairColor'
+  | 'walkFrame'
+  | 'swinging'
+  | 'hurt'
+  | 'inBoat'
+  | 'swimming'
+  | 'carrying'
+  | 'heldItem'
+>
 
 export class GameRenderer {
   private atlas: SpriteAtlas | null = null
@@ -440,19 +459,11 @@ export class GameRenderer {
       this.drawActor(ctx, engine.player, camX, camY, engine.timeSec)
     }
     for (const peer of engine.remotePeers.values()) {
-      if (peer.plane !== plane) continue
-      const sx = peer.x - 8 - camX
-      const sy = peer.y - 8 - camY
-      if (peer.inBoat) ctx.drawImage(this.atlas.hud.boat, sx, sy + 8)
-      const sp = this.atlas.getHeroSprite(
-        peer.tunicColor,
-        peer.hairColor,
-        peer.dir,
-        0,
-        peer.armor ? ARMOR_COLORS[peer.armor] : null,
-      )
-      ctx.drawImage(sp, sx, sy)
-      this.drawNameTag(ctx, peer.displayName || peer.handle, sx + 8, sy - 4, '#7ce8ff')
+      if (peer.plane !== plane || !peer.alive) continue
+      this.drawBody(ctx, peer, camX, camY, engine.timeSec)
+      const name = peer.displayName || peer.handle
+      const color = peer.away ? '#8b98a5' : '#7ce8ff'
+      this.drawNameTag(ctx, name, peer.x - camX, peer.y - 12 - camY, color)
     }
 
     // 9. CRISP WHITE MINICRAFT SLASH ARCS
@@ -592,20 +603,56 @@ export class GameRenderer {
     timeSec = 0,
   ): void {
     if (!this.atlas) return
-    const sx = actor.x - 8 - camX
-    const sy = actor.y - 8 - camY
-
-    const sp = this.atlas.getHeroSprite(
-      actor.tunicColor,
-      actor.hairColor,
-      actor.dir,
-      actor.walkFrame,
-      actor.armor ? ARMOR_COLORS[actor.armor] : null,
+    const held = actor.inventory[actor.hotbarIndex]
+    const swinging = actor.swingTimer > 0
+    this.drawBody(
+      ctx,
+      {
+        ...actor,
+        hurt: actor.hurtTimer > 0.35,
+        swinging,
+        carrying: actor.carryingFurniture?.type ?? null,
+        heldItem: held && (!actor.isBot || swinging) ? held.id : null,
+      },
+      camX,
+      camY,
+      timeSec,
     )
 
-    if (actor.swimming && !actor.inBoat) {
+    if (actor.isBot) {
+      const label = actor.botRole === 'trader' ? `${actor.handle} [E] Trade` : actor.handle
+      const color =
+        actor.botRole === 'trader'
+          ? '#8dd158'
+          : actor.botRole === 'raider'
+            ? '#ffd478'
+            : '#e6eef8'
+      this.drawNameTag(ctx, label, actor.x - camX, actor.y - 12 - camY, color)
+    }
+  }
+
+  private drawBody(
+    ctx: CanvasRenderingContext2D,
+    body: BodyLook,
+    camX: number,
+    camY: number,
+    timeSec: number,
+  ): void {
+    if (!this.atlas) return
+    const sx = body.x - 8 - camX
+    const sy = body.y - 8 - camY
+
+    const sp = this.atlas.getHeroSprite(
+      body.tunicColor,
+      body.hairColor,
+      body.dir,
+      body.walkFrame,
+      body.armor ? ARMOR_COLORS[body.armor] : null,
+    )
+
+    if (body.swimming && !body.inBoat) {
       // Authentic waist-deep Minecraft swimming animation with rippling water halo!
-      const bob = Math.sin(timeSec * 6.5 + actor.x * 0.1) * 0.9
+      const bob = Math.sin(timeSec * 6.5 + body.x * 0.1) * 0.9
       const rippleW = 12 + Math.round(Math.sin(timeSec * 5.2) * 1.5)
       ctx.fillStyle = 'rgba(20, 74, 140, 0.48)'
       ctx.fillRect(sx + 8 - Math.floor(rippleW / 2), sy + 10, rippleW, 4)
@@ -622,42 +669,29 @@ export class GameRenderer {
       ctx.fillStyle = 'rgba(10, 12, 18, 0.34)'
       ctx.fillRect(sx + 3, sy + 13, 10, 3)
 
-      if (actor.inBoat) {
+      if (body.inBoat) {
         ctx.drawImage(this.atlas.hud.boat, sx, sy + 8)
       }
 
       ctx.drawImage(sp, sx, sy)
     }
 
-    if (actor.hurtTimer > 0.35) {
+    if (body.hurt) {
       ctx.fillStyle = 'rgba(255, 80, 80, 0.55)'
       ctx.fillRect(sx + 2, sy + 2, 12, 12)
     }
 
-    if (actor.carryingFurniture) {
-      const fSp = this.atlas.furniture[actor.carryingFurniture.type]
-      if (fSp) ctx.drawImage(fSp, sx, sy - 13)
-    } else {
-      const eq = actor.inventory[actor.hotbarIndex]
-      if (eq && (actor.isLocal || actor.swingTimer > 0)) {
-        const icon = this.atlas.items[eq.id]
-        if (icon && (eq.id === 'lantern' || eq.id === 'torch' || actor.swingTimer > 0)) {
-          const ox = actor.dir === 'left' ? -3 : actor.dir === 'right' ? 11 : 10
-          const oy = actor.swingTimer > 0 ? 1 : 4
-          ctx.drawImage(icon, sx + ox, sy + oy, 8, 8)
-        }
+    if (body.carrying) {
+      const furniture = this.atlas.furniture[body.carrying]
+      if (furniture) ctx.drawImage(furniture, sx, sy - 13)
+    } else if (body.heldItem) {
+      const icon = this.atlas.items[body.heldItem]
+      const alwaysShown = body.heldItem === 'lantern' || body.heldItem === 'torch'
+      if (icon && (alwaysShown || body.swinging)) {
+        const ox = body.dir === 'left' ? -3 : body.dir === 'right' ? 11 : 10
+        const oy = body.swinging ? 1 : 4
+        ctx.drawImage(icon, sx + ox, sy + oy, 8, 8)
       }
-    }
-
-    if (actor.isBot) {
-      const label = actor.botRole === 'trader' ? `${actor.handle} [E] Trade` : actor.handle
-      const color =
-        actor.botRole === 'trader'
-          ? '#8dd158'
-          : actor.botRole === 'raider'
-            ? '#ffd478'
-            : '#e6eef8'
-      this.drawNameTag(ctx, label, sx + 8, sy - 4, color)
     }
   }
 

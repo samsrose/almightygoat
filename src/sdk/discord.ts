@@ -18,8 +18,21 @@ export interface DiscordIdentity {
   accessToken: string
 }
 
-/** How long the Discord handshake may take before the game falls back to a guest. */
-const CONNECT_TIMEOUT_MS = 12_000
+export interface DiscordSignInLimits {
+  /** Each automatic stretch: loading the SDK until READY, then the token swap and authenticate. */
+  automaticMs: number
+  /**
+   * The permission popup, which waits for the player. Declining it answers at once; this only
+   * stops the title screen from waiting forever if Discord never replies.
+   */
+  permissionMs: number
+}
+
+/** How long each part of the sign-in may take before the game falls back to a guest. */
+const SIGN_IN_LIMITS: DiscordSignInLimits = {
+  automaticMs: 12_000,
+  permissionMs: 5 * 60_000,
+}
 
 /** True when the page is loaded inside Discord (the SDK adds `frame_id` to the URL). */
 export function isInDiscordActivity(): boolean {
@@ -54,49 +67,61 @@ export function discordRoomCode(channelId: string | null | undefined): string | 
 
 let connectPromise: Promise<DiscordIdentity | null> | null = null
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms)
-    promise.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      () => {
-        clearTimeout(timer)
-        resolve(null)
-      },
-    )
+/** Rejects when the promise does not settle in time, which ends the sign-in at that step. */
+function withTimeout<T>(promise: Promise<T>, ms: number, step: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Discord ${step} timed out.`)), ms)
+    promise.then(resolve, reject).finally(() => clearTimeout(timer))
   })
 }
 
-async function connectDiscordInner(clientId: string): Promise<DiscordIdentity | null> {
+async function openDiscordSdk(clientId: string): Promise<DiscordSDK> {
+  const { DiscordSDK: SDK } = await import('@discord/embedded-app-sdk')
+  const sdk: DiscordSDK = new SDK(clientId)
+  await sdk.ready()
+  return sdk
+}
+
+/** Swaps the code on the server (the client secret stays there) and authenticates with Discord. */
+async function authenticateWithCode(sdk: DiscordSDK, code: string) {
+  const res = await fetch('/api/discord/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  })
+  if (!res.ok) throw new Error(`Discord token swap failed (${res.status}).`)
+  const body = (await res.json()) as { access_token?: string }
+  if (!body.access_token) throw new Error('Discord token swap returned no token.')
+  const auth = await sdk.commands.authenticate({ access_token: body.access_token })
+  return { accessToken: body.access_token, user: auth.user }
+}
+
+/** Runs the Activity sign-in. Resolves to null on any failure or when a step takes too long. */
+export async function signInToDiscord(
+  clientId: string,
+  limits: DiscordSignInLimits = SIGN_IN_LIMITS,
+): Promise<DiscordIdentity | null> {
   try {
-    const { DiscordSDK: SDK } = await import('@discord/embedded-app-sdk')
-    const sdk: DiscordSDK = new SDK(clientId)
-    await sdk.ready()
+    const sdk = await withTimeout(openDiscordSdk(clientId), limits.automaticMs, 'handshake')
 
-    const { code } = await sdk.commands.authorize({
-      client_id: clientId,
-      response_type: 'code',
-      state: '',
-      prompt: 'none',
-      scope: ['identify'],
-    })
+    // The first time, Discord shows a permission popup here and waits for the player.
+    const { code } = await withTimeout(
+      sdk.commands.authorize({
+        client_id: clientId,
+        response_type: 'code',
+        state: '',
+        prompt: 'none',
+        scope: ['identify'],
+      }),
+      limits.permissionMs,
+      'permission popup',
+    )
 
-    // The client secret must stay on the server, so the code is swapped there.
-    const res = await fetch('/api/discord/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code }),
-    })
-    if (!res.ok) return null
-    const body = (await res.json()) as { access_token?: string }
-    if (!body.access_token) return null
-    const accessToken = body.access_token
-
-    const auth = await sdk.commands.authenticate({ access_token: accessToken })
-    const user = auth.user
+    const { accessToken, user } = await withTimeout(
+      authenticateWithCode(sdk, code),
+      limits.automaticMs,
+      'authentication',
+    )
     const rawName = (user.global_name || user.username || '').trim()
     const name = (rawName || `Goat_${user.id.slice(-4)}`).slice(0, 32)
     const handle =
@@ -125,7 +150,7 @@ async function connectDiscordInner(clientId: string): Promise<DiscordIdentity | 
 /**
  * Connects to Discord, signs the player in with the `identify` scope and returns who they are.
  * Resolves to null outside Discord, when VITE_DISCORD_CLIENT_ID is missing, on any failure,
- * or when Discord does not answer within 12 seconds.
+ * or when a step passes its limit in SIGN_IN_LIMITS (the permission popup gets much longer).
  * Set the Client ID in `.env` (see `.env.example`).
  */
 export function connectDiscord(): Promise<DiscordIdentity | null> {
@@ -134,7 +159,7 @@ export function connectDiscord(): Promise<DiscordIdentity | null> {
     if (!isInDiscordActivity()) return null
     const clientId = discordClientId()
     if (!clientId) return null
-    return withTimeout(connectDiscordInner(clientId), CONNECT_TIMEOUT_MS)
+    return signInToDiscord(clientId)
   })()
   return connectPromise
 }

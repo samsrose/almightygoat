@@ -1,4 +1,4 @@
-import { audio } from '../assets/audio'
+import type { MusicTheme, SfxKind } from '../assets/audio'
 import { createInitialBosses, getBossDrops, updateBossAI } from './bosses'
 import {
   createBots,
@@ -6,8 +6,10 @@ import {
   TRADER_OFFERS,
   type BotBrain,
 } from './bots'
+import type { ActorEvent, WorldEffect } from './engine-events'
 import { getItemDef } from './items'
-import { createInitialQuests } from './quests'
+import { moveBody, readDirection, settleBody, type MovementTraits } from './movement'
+import { createPlayerSeat, type PlayerIdentity, type PlayerSeat } from './player-seat'
 import {
   addItemToInventory,
   canCraft,
@@ -37,7 +39,6 @@ import {
   type QuestChapter,
   type RemotePeerSnapshot,
   type SlashArc,
-  type StationType,
   type TileDiff,
 } from './types'
 import {
@@ -59,29 +60,56 @@ export interface InputState {
   targetTile?: { tx: number; ty: number } | null
 }
 
-export interface EngineCallbacks {
+export interface EngineHooks {
+  /** A human player should hear, read or open something. Never called for bots. */
+  onActorEvent?: (actor: ActorState, event: ActorEvent) => void
+  /** Sparks, damage numbers and slashes. Only called by a headless engine. */
+  onWorldEffect?: (effect: WorldEffect) => void
   onTileDiff?: (diff: TileDiff) => void
-  onChatSent?: (msg: ChatMessage) => void
-  onQuestCompleted?: (chapter: QuestChapter) => void
-  onBossDefeated?: (boss: BossEntity) => void
-  onScoreRushFinished?: (score: number) => void
-  onOpenStation?: (station: StationType, furniture?: FurnitureEntity) => void
-  onOpenChest?: (chest: FurnitureEntity) => void
-  onOpenTrader?: () => void
-  onToast?: (text: string) => void
+  onChat?: (message: ChatMessage) => void
 }
 
-const SCORE_RUSH_DURATION_SEC = 600
+export interface EngineOptions {
+  seed?: string | number
+  worldId?: string
+  mode?: GameMode
+  playerId?: string
+  handle?: string
+  displayName?: string
+  includeBots?: boolean
+  /**
+   * Runs without a player of its own, as the server does: people join with `addPlayer`, and
+   * effects go to the hooks instead of this engine's own particles.
+   */
+  headless?: boolean
+  /** Brings a beaten boss back after this many seconds, for worlds that many people share. */
+  bossRespawnSec?: number
+  hooks?: EngineHooks
+}
+
+/** Tile reach for tools and placing, in pixels from the player's centre. */
+const REACH_PX = 46
+/** Mobs stop spawning at this many, plus a few more for each extra player. */
+const BASE_MOB_CAP = 32
+const MAX_MOB_CAP = 64
+/** Hostile mobs this far from every player make room for new ones once the world is full. */
+const FORGOTTEN_MOB_PX = 420
+const FROST_TITAN_RESPAWN_SEC = 180
 
 export class GameEngine {
   readonly world: MultiPlaneWorld
   readonly mode: GameMode
   readonly worldId: string
-  readonly includeBots: boolean
+  readonly headless: boolean
+  private readonly bossRespawnSec: number | null
   private rng: () => number
   private seq = 1
 
-  player: ActorState
+  /** Every human in this world. */
+  readonly seats: PlayerSeat[] = []
+  private readonly seatByActor = new Map<ActorState, PlayerSeat>()
+  /** The human at this screen; null on a headless engine. */
+  private readonly localSeat: PlayerSeat | null
   bots: ActorState[] = []
   botBrains = new Map<string, BotBrain>()
   remotePeers = new Map<string, RemotePeerSnapshot>()
@@ -92,166 +120,190 @@ export class GameEngine {
   particles: Particle[] = []
   slashes: SlashArc[] = []
   chat: ChatMessage[] = []
-  quests: QuestChapter[] = createInitialQuests()
-  telemetry: HumanTelemetryProfile
 
   timeSec = 0
   /** 0.0..1.0 repeating over 180s; starts at bright sunlit morning 0.16! */
   dayTime01 = 0.16
-  /** Whole days this world has run (a day is one 180 s cycle); saved with the world. */
-  day = 0
-  /** Seconds played in this world before this session (restored from a save). */
-  playSecBase = 0
-  scoreRushRemainingSec = SCORE_RUSH_DURATION_SEC
-  scoreRushDone = false
   screenShake = 0
   hitStopTimer = 0
   cropGrowTimer = 0
   mobSpawnTimer = 0
   frostTitanRespawnTimer = 0
-  callbacks: EngineCallbacks
+  private readonly bossHomePlanes = new Map<string, PlaneId>()
+  readonly hooks: EngineHooks
 
-  constructor(options: {
-    seed?: string | number
-    worldId?: string
-    mode?: GameMode
-    playerId?: string
-    handle?: string
-    displayName?: string
-    includeBots?: boolean
-    callbacks?: EngineCallbacks
-  } = {}) {
+  constructor(options: EngineOptions = {}) {
     this.worldId = options.worldId ?? 'world-main'
     this.mode = options.mode ?? 'survival'
+    this.headless = options.headless ?? false
+    this.bossRespawnSec = options.bossRespawnSec ?? null
     const isTutorial = this.mode === 'tutorial'
-    this.includeBots = isTutorial ? false : (options.includeBots ?? false)
     this.world = new MultiPlaneWorld(options.seed ?? this.worldId, isTutorial)
     this.rng = createRng(this.world.seed ^ 0x9e3779b9)
-    this.callbacks = options.callbacks ?? {}
+    this.hooks = options.hooks ?? {}
 
-    const sx = this.world.generated.landmarks.spawnX
-    const sy = this.world.generated.landmarks.spawnY
-    const starterInventory = isTutorial
-      ? [
-          { id: 'wood_axe', count: 1, durability: 60, maxDurability: 60 },
-          { id: 'wood_pickaxe', count: 1, durability: 60, maxDurability: 60 },
-          { id: 'apple', count: 3 },
-        ]
-      : [
-          { id: 'wood_sword', count: 1, durability: 45, maxDurability: 45 },
-          { id: 'wood_pickaxe', count: 1, durability: 45, maxDurability: 45 },
-          { id: 'wood_axe', count: 1, durability: 45, maxDurability: 45 },
-          { id: 'apple', count: 4 },
-          { id: 'lantern', count: 1 },
-          { id: 'wood_bow', count: 1, durability: 45, maxDurability: 45 },
-          { id: 'arrow', count: 16 },
-          { id: 'power_glove', count: 1 },
-        ]
-    this.player = {
-      id: options.playerId ?? 'local_hero',
-      handle: options.handle ?? 'sky_crafter',
-      displayName: options.displayName ?? 'Sky Crafter',
-      isBot: false,
-      isLocal: true,
-      plane: 0,
-      x: sx,
-      y: sy,
-      prevX: sx,
-      prevY: sy,
-      prevPlane: 0,
-      vx: 0,
-      vy: 0,
-      dir: 'down',
-      hp: 20,
-      maxHp: 20,
-      stamina: 10,
-      maxStamina: 10,
-      staminaRegenDelay: 0,
-      hunger: 10,
-      maxHunger: 10,
-      hungerTick: 0,
-      score: 0,
-      armor: null,
-      tunicColor: '#4e6e3a',
-      hairColor: '#3d2415',
-      inBoat: false,
-      swimming: false,
-      carryingFurniture: null,
-      inventory: starterInventory,
-      hotbarIndex: 0,
-      spawnPlane: 0,
-      spawnX: sx,
-      spawnY: sy,
-      hurtTimer: 0,
-      swingTimer: 0,
-      attackCooldown: 0,
-      animTimer: 0,
-      walkFrame: 0,
-      buffs: { speedUntil: 0, lightUntil: 0, lavaResistUntil: 0, strengthUntil: 0 },
-      alive: true,
-      respawnTimer: 0,
-    }
+    this.localSeat = this.headless
+      ? null
+      : this.addPlayer({
+          id: options.playerId ?? 'local_hero',
+          handle: options.handle ?? 'sky_crafter',
+          displayName: options.displayName ?? 'Sky Crafter',
+        })
 
-    if (this.mode === 'creative') {
-      addItemToInventory(this.player.inventory, 'starsteel_pickaxe', 1)
-      addItemToInventory(this.player.inventory, 'starsteel_sword', 1)
-      addItemToInventory(this.player.inventory, 'wood_floor_item', 20)
-      addItemToInventory(this.player.inventory, 'wood_wall_item', 20)
-      addItemToInventory(this.player.inventory, 'ladder_item', 4)
-      addItemToInventory(this.player.inventory, 'railing_item', 20)
-      addItemToInventory(this.player.inventory, 'boat_item', 2)
-    }
-
-    if (this.includeBots) {
-      const { actors, brains } = createBots(this.world)
-      this.bots = actors
-      this.botBrains = brains
-    }
+    if (options.includeBots && !isTutorial) this.addBots()
 
     this.bosses = isTutorial ? [] : createInitialBosses(this.world)
     this.seedInitialMobs()
 
-    this.telemetry = {
-      startedAt: Date.now(),
-      timeToWorkbenchSec: null,
-      deepestPlaneReached: 0,
-      highestPlaneReached: 0,
-      laddersBuilt: 0,
-      tilesMined: 0,
-      tilesPlaced: 0,
-      distanceMoved: 0,
-      openedCraft: false,
-      itemsCrafted: 0,
-      swings: 0,
-      hitsLanded: 0,
-      bossesSlain: [],
-      causeOfDeath: null,
-      chaptersCompleted: 0,
-    }
+    for (const boss of this.bosses) this.bossHomePlanes.set(boss.id, boss.plane)
 
-    this.pushChat({
-      id: `sys_${this.seq++}`,
-      sender: 'Realm',
-      senderId: 'system',
-      text: 'Welcome to Adventures of the Almighty! Chop trees, climb ladders to Roof +1, or dive into Cave -1!',
-      at: Date.now(),
-      system: true,
-    })
+    this.announce(
+      'Welcome to Adventures of the Almighty! Chop trees, climb ladders to Roof +1, or dive into Cave -1!',
+    )
   }
 
-  /** Seconds played in this world, across sessions. */
+  addPlayer(identity: PlayerIdentity): PlayerSeat {
+    const { spawnX, spawnY } = this.world.generated.landmarks
+    const seat = createPlayerSeat(identity, this.mode, { x: spawnX, y: spawnY })
+    this.seats.push(seat)
+    this.seatByActor.set(seat.actor, seat)
+    return seat
+  }
+
+  removePlayer(seat: PlayerSeat): void {
+    const index = this.seats.indexOf(seat)
+    if (index >= 0) this.seats.splice(index, 1)
+    this.seatByActor.delete(seat.actor)
+  }
+
+  /** An id nothing else in this world uses. */
+  nextId(prefix: string): string {
+    return `${prefix}_${this.seq++}`
+  }
+
+  addBots(): void {
+    if (this.bots.length > 0) return
+    const { actors, brains } = createBots(this.world)
+    this.bots = actors
+    this.botBrains = brains
+  }
+
+  private seatOf(actor: ActorState): PlayerSeat | undefined {
+    return this.seatByActor.get(actor)
+  }
+
+  /** The human at this screen. A headless engine has none, so asking there is a bug. */
+  get self(): PlayerSeat {
+    if (!this.localSeat) throw new Error('A headless engine has no player of its own.')
+    return this.localSeat
+  }
+
+  get player(): ActorState {
+    return this.self.actor
+  }
+
+  get quests(): QuestChapter[] {
+    return this.self.quests
+  }
+
+  get telemetry(): HumanTelemetryProfile {
+    return this.self.telemetry
+  }
+
+  get day(): number {
+    return this.self.day
+  }
+
+  set day(value: number) {
+    this.self.day = value
+  }
+
   get playSec(): number {
-    return this.playSecBase + this.timeSec
+    return this.self.playSec
+  }
+
+  set playSec(value: number) {
+    this.self.playSec = value
+  }
+
+  get scoreRushRemainingSec(): number {
+    return this.self.scoreRushRemainingSec
+  }
+
+  /** Humans whose connection is up; the world only reacts to these. */
+  get presentHumans(): ActorState[] {
+    return this.seats.filter((seat) => !seat.away).map((seat) => seat.actor)
   }
 
   get allActors(): ActorState[] {
-    return [this.player, ...this.bots]
+    return [...this.presentHumans, ...this.bots]
   }
 
   setIdentity(id: string, handle: string, displayName: string): void {
     this.player.id = id
     this.player.handle = handle
     this.player.displayName = displayName
+  }
+
+  private notify(actor: ActorState, event: ActorEvent): void {
+    if (actor.isBot) return
+    if (!this.headless) this.showActorEvent(event)
+    this.hooks.onActorEvent?.(actor, event)
+  }
+
+  private sound(actor: ActorState, sound: SfxKind): void {
+    this.notify(actor, { type: 'sound', sound })
+  }
+
+  private toast(actor: ActorState, text: string): void {
+    this.notify(actor, { type: 'toast', text })
+  }
+
+  private popup(actor: ActorState, x: number, y: number, text: string, color: string): void {
+    this.notify(actor, { type: 'popup', plane: actor.plane, x, y, text, color })
+  }
+
+  private impact(actor: ActorState, shake: number, freeze?: number): void {
+    this.notify(actor, { type: 'impact', shake, freeze })
+  }
+
+  /** Draws the visible part of an event on this screen. Sounds and panels are up to the caller. */
+  showActorEvent(event: ActorEvent): void {
+    if (event.type === 'popup') this.addPopup(event)
+    if (event.type === 'impact') {
+      this.screenShake = Math.max(this.screenShake, event.shake)
+      if (event.freeze) this.hitStopTimer = event.freeze
+    }
+  }
+
+  private effect(effect: WorldEffect): void {
+    if (this.headless) this.hooks.onWorldEffect?.(effect)
+    else this.showWorldEffect(effect)
+  }
+
+  showWorldEffect(effect: WorldEffect): void {
+    switch (effect.type) {
+      case 'burst':
+        this.addBurst(effect)
+        break
+      case 'popup':
+        this.addPopup(effect)
+        break
+      case 'slash':
+        this.slashes.push({
+          plane: effect.plane,
+          x: effect.x,
+          y: effect.y,
+          dir: effect.dir,
+          color: '#ffffff',
+          life: 0.14,
+          maxLife: 0.14,
+        })
+        break
+      case 'crack':
+        this.world.setTileDamage(effect.plane, effect.tx, effect.ty, effect.damage)
+        break
+    }
   }
 
   private seedInitialMobs(): void {
@@ -350,20 +402,20 @@ export class GameEngine {
     return { tx: tx + 1, ty }
   }
 
-  /** Resolves player target tile: hovered tile when within 2.6-tile reach, else facing tile. */
-  getPlayerTargetTile(hoverTile?: { tx: number; ty: number } | null): { tx: number; ty: number } {
-    if (hoverTile && this.world.inBounds(hoverTile.tx, hoverTile.ty)) {
-      const dist = Math.hypot(
-        hoverTile.tx * 16 + 8 - this.player.x,
-        hoverTile.ty * 16 + 8 - this.player.y,
-      )
-      if (dist <= 46) return hoverTile
+  /** The tile a player acts on: the one they point at when it is in reach, else the one they face. */
+  getTargetTile(
+    actor: ActorState,
+    pointedAt?: { tx: number; ty: number } | null,
+  ): { tx: number; ty: number } {
+    if (pointedAt && this.world.inBounds(pointedAt.tx, pointedAt.ty)) {
+      const dist = Math.hypot(pointedAt.tx * 16 + 8 - actor.x, pointedAt.ty * 16 + 8 - actor.y)
+      if (dist <= REACH_PX) return pointedAt
     }
-    return this.facingTile(this.player)
+    return this.facingTile(actor)
   }
 
   /** Evaluates whether the player's currently equipped item can be placed at (tx, ty) for ghost preview. */
-  getPlacementPreviewAt(tx: number, ty: number): {
+  getPlacementPreviewAt(tx: number, ty: number, actor: ActorState = this.player): {
     placeable: boolean
     valid: boolean
     kind: 'tile' | 'furniture' | 'boat' | 'wheat' | null
@@ -374,7 +426,6 @@ export class GameEngine {
     if (!this.world.inBounds(tx, ty)) {
       return { placeable: false, valid: false, kind: null }
     }
-    const actor = this.player
     if (actor.carryingFurniture) {
       const tile = this.world.getTile(actor.plane, tx, ty)
       const valid =
@@ -517,12 +568,12 @@ export class GameEngine {
   }
 
   /** Handles direct world clicks with authentic Minecraft rules: Left = Break/Attack (or place block), Right = Place/Use! */
-  handleWorldClick(tx: number, ty: number, button: 'left' | 'right'): boolean {
-    if (!this.player.alive || !this.world.inBounds(tx, ty)) return false
-    const dx = tx * 16 + 8 - this.player.x
-    const dy = ty * 16 + 8 - this.player.y
+  clickWorld(actor: ActorState, tx: number, ty: number, button: 'left' | 'right'): boolean {
+    if (!actor.alive || !this.world.inBounds(tx, ty)) return false
+    const dx = tx * 16 + 8 - actor.x
+    const dy = ty * 16 + 8 - actor.y
     if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-      this.player.dir =
+      actor.dir =
         Math.abs(dx) >= Math.abs(dy)
           ? dx >= 0
             ? 'right'
@@ -533,23 +584,23 @@ export class GameEngine {
     }
 
     const dist = Math.hypot(dx, dy)
-    const inReach = dist <= 40 && this.hasClearLineToTile(this.player, tx, ty)
-    const target = inReach ? { tx, ty } : this.facingTile(this.player)
+    const inReach = dist <= 40 && this.hasClearLineToTile(actor, tx, ty)
+    const target = inReach ? { tx, ty } : this.facingTile(actor)
 
-    const eq = this.getEquippedItem(this.player)
+    const eq = this.getEquippedItem(actor)
     const def = eq ? getItemDef(eq.id) : null
     const holdingPlaceable = Boolean(
       def?.placesTile !== undefined ||
         def?.placesFurniture ||
         def?.id === 'boat_item' ||
-        this.player.carryingFurniture,
+        actor.carryingFurniture,
     )
 
     // Minecraft Right-Click: Interact with station/stairs/door/trader first, else Place held block/furniture!
     if (button === 'right') {
-      if (this.performInteract(this.player, target)) return true
+      if (this.performInteract(actor, target)) return true
       if (holdingPlaceable) {
-        return this.performPrimaryAction(this.player, target)
+        return this.performPrimaryAction(actor, target)
       }
       return false
     }
@@ -562,35 +613,39 @@ export class GameEngine {
         (b) =>
           b.alive &&
           b.botRole === 'trader' &&
-          b.plane === this.player.plane &&
+          b.plane === actor.plane &&
           Math.hypot(b.x - (tx * 16 + 8), b.y - (ty * 16 + 8)) < 20 &&
-          Math.hypot(b.x - this.player.x, b.y - this.player.y) < 48,
+          Math.hypot(b.x - actor.x, b.y - actor.y) < 48,
       )
       if (trader) {
-        this.callbacks.onOpenTrader?.()
+        this.notify(actor, { type: 'openTrader' })
         return true
       }
 
-      const clickedFurn = this.world.getFurnitureAt(this.player.plane, target.tx, target.ty)
+      const clickedFurn = this.world.getFurnitureAt(actor.plane, target.tx, target.ty)
       if (clickedFurn && clickedFurn.type !== 'lantern' && clickedFurn.type !== 'turret' && clickedFurn.type !== 'spawner') {
-        return this.interactAt(this.player, target.tx, target.ty)
+        return this.interactAt(actor, target.tx, target.ty)
       }
 
-      const clickedTile = this.world.getTile(this.player.plane, target.tx, target.ty)
+      const clickedTile = this.world.getTile(actor.plane, target.tx, target.ty)
       if (
         clickedTile === TileId.STAIRS_DOWN ||
         clickedTile === TileId.STAIRS_UP ||
         clickedTile === TileId.LADDER_DOWN ||
         (clickedTile === TileId.LADDER_UP && def?.toolKind !== 'axe')
       ) {
-        return this.tryPlaneTransitionAt(this.player, target.tx, target.ty)
+        return this.tryPlaneTransitionAt(actor, target.tx, target.ty)
       }
       if ((clickedTile === TileId.DOOR_CLOSED || clickedTile === TileId.DOOR_OPEN) && def?.toolKind !== 'axe') {
-        return this.interactAt(this.player, target.tx, target.ty)
+        return this.interactAt(actor, target.tx, target.ty)
       }
     }
 
-    return this.performPrimaryAction(this.player, target)
+    return this.performPrimaryAction(actor, target)
+  }
+
+  handleWorldClick(tx: number, ty: number, button: 'left' | 'right'): boolean {
+    return this.clickWorld(this.player, tx, ty, button)
   }
 
   /** Finds a world tile to gently highlight during the Tutorial Island campaign or starter guide. */
@@ -679,13 +734,10 @@ export class GameEngine {
   }
 
   private snapshotPrevPositions(): void {
-    this.player.prevX = this.player.x
-    this.player.prevY = this.player.y
-    this.player.prevPlane = this.player.plane
-    for (const bot of this.bots) {
-      bot.prevX = bot.x
-      bot.prevY = bot.y
-      bot.prevPlane = bot.plane
+    for (const actor of [...this.seats.map((seat) => seat.actor), ...this.bots]) {
+      actor.prevX = actor.x
+      actor.prevY = actor.y
+      actor.prevPlane = actor.plane
     }
     for (const mob of this.mobs) {
       mob.prevX = mob.x
@@ -707,74 +759,117 @@ export class GameEngine {
     }
   }
 
-  /** When the last "Low stamina" popup was shown (ms). */
-  private lowStaminaShownAt = 0
-
+  /** Advances a solo world by one frame. */
   step(dtRaw: number, input: InputState): void {
+    this.advance(dtRaw, () => [input])
+  }
+
+  /** Advances the world, applying the inputs that each player sent for this step. */
+  advance(dtRaw: number, inputsOf: (seat: PlayerSeat) => Iterable<InputState>): void {
     const dt = Math.min(0.05, Math.max(0.001, dtRaw))
     this.snapshotPrevPositions()
     this.timeSec += dt
-    if (this.mode === 'tutorial') {
-      this.dayTime01 = 0.2 // Keep Tutorial Island bright, sunlit, and calm
-    } else {
-      const next = this.dayTime01 + dt / 180
-      if (next >= 1) this.day++
-      this.dayTime01 = next % 1
-    }
-
-    if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 20)
+    this.advanceDay(dt)
+    this.fadeScreenShake(dt)
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - dt)
       return
     }
 
-    // Score Rush countdown
-    if (this.mode === 'score_rush' && !this.scoreRushDone) {
-      this.scoreRushRemainingSec = Math.max(0, this.scoreRushRemainingSec - dt)
-      if (this.scoreRushRemainingSec <= 0) {
-        this.scoreRushDone = true
-        this.callbacks.onScoreRushFinished?.(this.player.score)
-      }
+    for (const seat of this.seats) {
+      if (seat.away) continue
+      this.countDownScoreRush(seat, dt)
+      this.updateActorVitals(seat.actor, dt)
+      for (const input of inputsOf(seat)) this.applyInput(seat, input, dt)
     }
 
-    // Update human player
-    this.updateActorVitals(this.player, dt)
-    if (this.player.alive) {
-      let mx = (input.right ? 1 : 0) - (input.left ? 1 : 0)
-      let my = (input.down ? 1 : 0) - (input.up ? 1 : 0)
-      if (mx !== 0 || my !== 0) {
-        const len = Math.hypot(mx, my)
-        mx /= len
-        my /= len
-        if (Math.abs(mx) >= Math.abs(my)) {
-          this.player.dir = mx > 0 ? 'right' : 'left'
-        } else {
-          this.player.dir = my > 0 ? 'down' : 'up'
-        }
-        const beforeX = this.player.x
-        const beforeY = this.player.y
-        this.moveActor(this.player, mx, my, dt, input.sprint)
-        this.telemetry.distanceMoved += Math.hypot(this.player.x - beforeX, this.player.y - beforeY)
-      } else {
-        this.player.walkFrame = 0
-      }
-      if (input.action) {
-        this.performPrimaryAction(this.player, input.targetTile ?? null)
-      }
-      if (input.interact) {
-        this.performInteract(this.player, input.targetTile ?? null)
+    this.updateBots(dt)
+    this.updateMobs(dt)
+    this.updateBosses(dt)
+    this.updateTurrets(dt)
+    this.updateProjectiles(dt)
+    this.updateDrops(dt)
+    this.updateCropsAndSpawns(dt)
+    this.updateEffects(dt)
+  }
+
+  /** Moves only what is decoration, for a screen whose world is run by a server. */
+  stepVisuals(dt: number): void {
+    this.fadeScreenShake(dt)
+    this.updateEffects(dt)
+  }
+
+  private fadeScreenShake(dt: number): void {
+    if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 20)
+  }
+
+  private advanceDay(dt: number): void {
+    for (const seat of this.seats) if (!seat.away) seat.playSec += dt
+    if (this.mode === 'tutorial') {
+      this.dayTime01 = 0.2 // Keep Tutorial Island bright, sunlit, and calm
+      return
+    }
+    const next = this.dayTime01 + dt / 180
+    if (next >= 1) {
+      for (const seat of this.seats) if (!seat.away) seat.day++
+    }
+    this.dayTime01 = next % 1
+  }
+
+  private countDownScoreRush(seat: PlayerSeat, dt: number): void {
+    if (this.mode !== 'score_rush' || seat.scoreRushDone) return
+    seat.scoreRushRemainingSec = Math.max(0, seat.scoreRushRemainingSec - dt)
+    if (seat.scoreRushRemainingSec > 0) return
+    seat.scoreRushDone = true
+    seat.scoreRushFinalScore = seat.actor.score
+    this.notify(seat.actor, { type: 'scoreRushFinished', score: seat.actor.score })
+  }
+
+  private applyInput(seat: PlayerSeat, input: InputState, dt: number): void {
+    const { actor, telemetry } = seat
+    if (!actor.alive) return
+    const heading = readDirection(input)
+    if (heading) {
+      actor.dir = heading.dir
+      const beforeX = actor.x
+      const beforeY = actor.y
+      this.moveActor(actor, heading.dx, heading.dy, dt, input.sprint)
+      telemetry.distanceMoved += Math.hypot(actor.x - beforeX, actor.y - beforeY)
+    } else {
+      actor.walkFrame = 0
+    }
+    // Out-of-reach aim falls back to the tile in front, whatever the sender claims.
+    const target = input.targetTile ? this.getTargetTile(actor, input.targetTile) : null
+    if (input.action) this.performPrimaryAction(actor, target)
+    if (input.interact) this.performInteract(actor, target)
+  }
+
+  /** The person a bot keeps company: the closest one, preferring its own plane. */
+  private companionFor(bot: ActorState, humans: ActorState[]): ActorState | null {
+    let best: ActorState | null = null
+    let bestDist = Infinity
+    for (const human of humans) {
+      const planeGap = human.plane === bot.plane ? 0 : 1e6
+      const dist = planeGap + Math.hypot(human.x - bot.x, human.y - bot.y)
+      if (dist < bestDist) {
+        best = human
+        bestDist = dist
       }
     }
+    return best
+  }
 
-    // Update lifelike bots
+  private updateBots(dt: number): void {
+    const humans = this.presentHumans
     const peers = this.allActors
     for (const bot of this.bots) {
       this.updateActorVitals(bot, dt)
       const brain = this.botBrains.get(bot.id)
-      if (brain && bot.alive) {
+      const human = this.companionFor(bot, humans)
+      if (brain && human && bot.alive) {
         stepBotAI(bot, brain, dt, {
           world: this.world,
-          human: this.player,
+          human,
           peers,
           moveActor: (a, dx, dy, stepDt, sprint) => this.moveActor(a, dx, dy, stepDt, sprint),
           performSwing: (a, targetTile) => this.performPrimaryAction(a, targetTile ?? null),
@@ -799,16 +894,6 @@ export class GameEngine {
         })
       }
     }
-
-    // Update mobs, bosses, turrets, projectiles, drops, crops, particles
-    this.updateMobs(dt)
-    this.updateBosses(dt)
-    this.updateTurrets(dt)
-    this.updateProjectiles(dt)
-    this.updateDrops(dt)
-    this.updateCropsAndSpawns(dt)
-    this.updateEffects(dt)
-    this.updateMusicTheme()
   }
 
   private updateActorVitals(actor: ActorState, dt: number): void {
@@ -832,13 +917,7 @@ export class GameEngine {
     if (actor.swingTimer > 0) actor.swingTimer = Math.max(0, actor.swingTimer - dt)
     if (actor.attackCooldown > 0) actor.attackCooldown = Math.max(0, actor.attackCooldown - dt)
 
-    // Fast Minicraft stamina regeneration when resting!
-    if (actor.staminaRegenDelay > 0) {
-      actor.staminaRegenDelay = Math.max(0, actor.staminaRegenDelay - dt)
-    } else if (actor.stamina < actor.maxStamina) {
-      const rate = actor.hunger > 3 ? 4.2 : 2.1
-      actor.stamina = Math.min(actor.maxStamina, actor.stamina + rate * dt)
-    }
+    settleBody(this.world, actor, dt)
 
     // Gentle hunger drain & health regen when well-fed
     if (this.mode !== 'creative') {
@@ -862,25 +941,29 @@ export class GameEngine {
       this.damageActor(actor, 3, 'Lava', 0, 0)
     }
 
-    // Disembark boat automatically when stepping onto dry land; track swimming state in water
-    if (actor.inBoat && !isWaterTile(tile)) {
-      actor.inBoat = false
-    }
     const wasSwimming = actor.swimming
     actor.swimming = isWaterTile(tile) && !actor.inBoat
-    if (actor.swimming && !wasSwimming && actor.isLocal) {
-      audio.play('chop')
-      this.emitBurst(actor.plane, actor.x, actor.y + 4, '#bce8ff', 6)
-    }
+    if (actor.swimming && !wasSwimming && !actor.isBot) this.splash(actor)
 
-    // Update music & altitude telemetry for local player
-    if (actor.isLocal) {
-      if (actor.plane < this.telemetry.deepestPlaneReached) {
-        this.telemetry.deepestPlaneReached = actor.plane
-      }
-      if (actor.plane > this.telemetry.highestPlaneReached) {
-        this.telemetry.highestPlaneReached = actor.plane
-      }
+    const seat = this.seatOf(actor)
+    if (seat) {
+      const { telemetry } = seat
+      if (actor.plane < telemetry.deepestPlaneReached) telemetry.deepestPlaneReached = actor.plane
+      if (actor.plane > telemetry.highestPlaneReached) telemetry.highestPlaneReached = actor.plane
+    }
+  }
+
+  private splash(actor: ActorState): void {
+    this.sound(actor, 'chop')
+    this.emitBurst(actor.plane, actor.x, actor.y + 4, '#bce8ff', 6)
+  }
+
+  movementTraits(actor: ActorState): MovementTraits {
+    return {
+      isBot: actor.isBot,
+      creative: this.mode === 'creative',
+      fast: actor.buffs.speedUntil > this.timeSec,
+      lavaproof: actor.buffs.lavaResistUntil > this.timeSec,
     }
   }
 
@@ -891,98 +974,13 @@ export class GameEngine {
     dt: number,
     sprint = false,
   ): void {
-    const curTile = this.world.getTile(
-      actor.plane,
-      Math.floor(actor.x / 16),
-      Math.floor(actor.y / 16),
-    )
-    const inWaterNow = isWaterTile(curTile) && !actor.inBoat
-    actor.swimming = inWaterNow
-
-    // Calm, authentic Minecraft/Minicraft movement pace (human can freely swim in water!)
-    let speed = actor.isBot
-      ? actor.inBoat
-        ? 58
-        : 42
-      : actor.inBoat
-        ? 84
-        : inWaterNow
-          ? curTile === TileId.DEEP_WATER
-            ? 30
-            : 35
-          : 58
-    if (actor.buffs.speedUntil > this.timeSec) speed *= 1.32
-    if (sprint && actor.stamina > 0.6 && this.mode !== 'creative') {
-      speed *= actor.isBot ? 1.32 : inWaterNow ? 1.42 : 1.4
-      actor.stamina = Math.max(0, actor.stamina - (inWaterNow ? 1.8 : 2.2) * dt)
-      actor.staminaRegenDelay = 0.35
-    } else if (sprint && this.mode === 'creative') {
-      speed *= 1.45
+    const wasSwimming = actor.swimming
+    moveBody(this.world, actor, dx, dy, dt, sprint, this.movementTraits(actor))
+    if (actor.swimming && !actor.isBot) {
+      if (!wasSwimming) this.splash(actor)
+      else if (this.rng() < dt * 2) this.emitBurst(actor.plane, actor.x, actor.y + 2, '#e6f8ff', 1)
     }
-
-    const canTraverseWater = !actor.isBot || actor.inBoat
-    const lavaResist = actor.buffs.lavaResistUntil > this.timeSec || this.mode === 'creative'
-    const radius = 4.5
-    const stepX = dx * speed * dt
-    const stepY = dy * speed * dt
-    const nextX = actor.x + stepX
-    const nextY = actor.y + stepY
-
-    let movedX = false
-    if (Math.abs(stepX) > 0.0001) {
-      if (!this.world.isBlockedAtPixel(actor.plane, nextX, actor.y, radius, canTraverseWater, lavaResist)) {
-        actor.x = Math.max(12, Math.min(WORLD_SIZE * 16 - 12, nextX))
-        movedX = true
-      } else if (Math.abs(stepY) < 0.0001) {
-        // Gentle corner-slide assist so you glide smoothly past tree & doorway corners
-        const slide = Math.min(5, speed * dt * 0.9)
-        if (!this.world.isBlockedAtPixel(actor.plane, nextX, actor.y - 5, radius, canTraverseWater, lavaResist)) {
-          actor.y = Math.max(12, actor.y - slide)
-        } else if (!this.world.isBlockedAtPixel(actor.plane, nextX, actor.y + 5, radius, canTraverseWater, lavaResist)) {
-          actor.y = Math.min(WORLD_SIZE * 16 - 12, actor.y + slide)
-        }
-      }
-    }
-
-    if (Math.abs(stepY) > 0.0001) {
-      if (!this.world.isBlockedAtPixel(actor.plane, actor.x, nextY, radius, canTraverseWater, lavaResist)) {
-        actor.y = Math.max(12, Math.min(WORLD_SIZE * 16 - 12, nextY))
-      } else if (!movedX && Math.abs(stepX) < 0.0001) {
-        const slide = Math.min(5, speed * dt * 0.9)
-        if (!this.world.isBlockedAtPixel(actor.plane, actor.x - 5, nextY, radius, canTraverseWater, lavaResist)) {
-          actor.x = Math.max(12, actor.x - slide)
-        } else if (!this.world.isBlockedAtPixel(actor.plane, actor.x + 5, nextY, radius, canTraverseWater, lavaResist)) {
-          actor.x = Math.min(WORLD_SIZE * 16 - 12, actor.x + slide)
-        }
-      }
-    }
-
-    const postTile = this.world.getTile(
-      actor.plane,
-      Math.floor(actor.x / 16),
-      Math.floor(actor.y / 16),
-    )
-    const nowSwimming = isWaterTile(postTile) && !actor.inBoat
-    if (nowSwimming && !actor.swimming && actor.isLocal) {
-      audio.play('chop')
-      this.emitBurst(actor.plane, actor.x, actor.y + 4, '#d9f4ff', 6)
-    }
-    actor.swimming = nowSwimming
-    if (nowSwimming && actor.isLocal && this.rng() < dt * 5.5) {
-      this.particles.push({
-        plane: actor.plane,
-        x: actor.x + (this.rng() - 0.5) * 8,
-        y: actor.y + 2 + (this.rng() - 0.5) * 3,
-        vx: -dx * 8 + (this.rng() - 0.5) * 6,
-        vy: -dy * 8 + (this.rng() - 0.5) * 6,
-        color: this.rng() > 0.4 ? '#e6f8ff' : '#7ec9ff',
-        size: 2,
-        life: 0.32,
-        maxLife: 0.32,
-      })
-    }
-
-    actor.animTimer += dt * (sprint ? 12 : nowSwimming ? 7 : 9)
+    actor.animTimer += dt * (sprint ? 12 : actor.swimming ? 7 : 9)
     actor.walkFrame = Math.floor(actor.animTimer) % 4
   }
 
@@ -991,6 +989,7 @@ export class GameEngine {
     targetOverride?: { tx: number; ty: number } | null,
   ): boolean {
     if (!actor.alive || actor.attackCooldown > 0) return false
+    const seat = this.seatOf(actor)
 
     const target =
       targetOverride && this.world.inBounds(targetOverride.tx, targetOverride.ty)
@@ -1013,7 +1012,7 @@ export class GameEngine {
           this.applyTileChange(actor.plane, tx, ty, TileId.WHEAT_1, actor.id)
           if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, 'wheat', 1)
           actor.attackCooldown = 0.25
-          if (actor.isLocal) audio.play('place')
+          this.sound(actor, 'place')
           return true
         }
       }
@@ -1021,13 +1020,14 @@ export class GameEngine {
         const aw = this.bosses.find((b) => b.kind === 'air_wizard')
         if (aw && aw.defeated) {
           aw.defeated = false
+          aw.respawnTimer = undefined
           aw.hp = aw.maxHp
           aw.plane = actor.plane
           aw.x = actor.x + 48
           aw.y = actor.y
           if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, 'air_totem', 1)
-          if (actor.isLocal) audio.play('boss_roar')
-          this.callbacks.onToast?.('Air Wizard re-summoned!')
+          this.sound(actor, 'boss_roar')
+          this.toast(actor, 'Air Wizard re-summoned!')
           return true
         }
       }
@@ -1043,18 +1043,18 @@ export class GameEngine {
         actor.x = tx * 16 + 8
         actor.y = ty * 16 + 8
         actor.attackCooldown = 0.3
-        if (actor.isLocal) {
-          audio.play('place')
-          this.callbacks.onToast?.('Sailing! Walk onto shore to disembark.')
+        if (seat) {
+          this.sound(actor, 'place')
+          this.toast(actor, 'Sailing! Walk onto shore to disembark.')
         }
         return true
       } else if (actor.swimming) {
         actor.inBoat = true
         actor.swimming = false
         actor.attackCooldown = 0.3
-        if (actor.isLocal) {
-          audio.play('place')
-          this.callbacks.onToast?.('Sailing! Walk onto shore to disembark.')
+        if (seat) {
+          this.sound(actor, 'place')
+          this.toast(actor, 'Sailing! Walk onto shore to disembark.')
         }
         return true
       }
@@ -1063,10 +1063,10 @@ export class GameEngine {
     if (def?.placesTile !== undefined) {
       const { tx, ty } = target
       const placed = this.placeTileItem(actor, def.id, tx, ty)
-      if (!placed && actor.isLocal) {
-        const preview = this.getPlacementPreviewAt(tx, ty)
+      if (!placed && seat) {
+        const preview = this.getPlacementPreviewAt(tx, ty, actor)
         if (preview.reason) {
-          this.spawnPopup(actor.plane, tx * 16 + 8, ty * 16, preview.reason, '#ff9c9c')
+          this.popup(actor, tx * 16 + 8, ty * 16, preview.reason, '#ff9c9c')
           actor.attackCooldown = 0.3
         }
       }
@@ -1076,8 +1076,8 @@ export class GameEngine {
     if (def?.placesFurniture) {
       const { tx, ty } = target
       const placed = this.placeFurnitureItem(actor, def.id, tx, ty)
-      if (!placed && actor.isLocal) {
-        this.spawnPopup(actor.plane, tx * 16 + 8, ty * 16, 'Clear tile first', '#ff9c9c')
+      if (!placed && seat) {
+        this.popup(actor, tx * 16 + 8, ty * 16, 'Clear tile first', '#ff9c9c')
         actor.attackCooldown = 0.3
       }
       return placed
@@ -1092,9 +1092,9 @@ export class GameEngine {
         if (removed) {
           actor.carryingFurniture = removed
           actor.attackCooldown = 0.3
-          if (actor.isLocal) {
-            audio.play('pickup')
-            this.callbacks.onToast?.(`Carrying ${removed.type} — click or press Space to place`)
+          if (seat) {
+            this.sound(actor, 'pickup')
+            this.toast(actor, `Carrying ${removed.type} — click or press Space to place`)
           }
           return true
         }
@@ -1106,13 +1106,13 @@ export class GameEngine {
       const { tx, ty } = target
       if (actor.plane >= 0 && actor.plane <= 2 && this.world.canPlaceTileAt(actor.plane, tx, ty, TileId.LADDER_UP)) {
         const diffs = this.world.placeVerticalLadder(actor.plane, tx, ty)
-        for (const d of diffs) this.callbacks.onTileDiff?.(d)
+        for (const d of diffs) this.hooks.onTileDiff?.(d)
         this.damageToolDurability(actor)
         actor.attackCooldown = 0.35
-        if (actor.isLocal) {
-          audio.play('ladder')
-          this.telemetry.laddersBuilt++
-          this.telemetry.tilesPlaced++
+        if (seat) {
+          this.sound(actor, 'ladder')
+          seat.telemetry.laddersBuilt++
+          seat.telemetry.tilesPlaced++
         }
         return true
       }
@@ -1125,9 +1125,9 @@ export class GameEngine {
         addItemToInventory(actor.inventory, 'fish', 1)
         actor.score += 18
         actor.attackCooldown = 0.7
-        if (actor.isLocal) {
-          audio.play('pickup')
-          this.spawnPopup(actor.plane, tx * 16 + 8, ty * 16, '+1 Fish', '#85d6ff')
+        if (seat) {
+          this.sound(actor, 'pickup')
+          this.popup(actor, tx * 16 + 8, ty * 16, '+1 Fish', '#85d6ff')
         }
         return true
       }
@@ -1137,9 +1137,9 @@ export class GameEngine {
     const stamCost = this.mode === 'creative' ? 0 : (def?.staminaCost ?? 1)
     if (actor.stamina < stamCost) {
       // Once a second at most: holding the button used to stack a popup every frame.
-      if (actor.isLocal && Date.now() - this.lowStaminaShownAt > 1000) {
-        this.lowStaminaShownAt = Date.now()
-        this.spawnPopup(actor.plane, actor.x, actor.y - 10, 'Low stamina', '#f7df38')
+      if (seat && Date.now() - seat.lowStaminaShownAt > 1000) {
+        seat.lowStaminaShownAt = Date.now()
+        this.popup(actor, actor.x, actor.y - 10, 'Low stamina', '#f7df38')
       }
       return false
     }
@@ -1147,7 +1147,7 @@ export class GameEngine {
     // Bow & Arrow (with Elevated Vertical Battlement Sniping onto plane below!)
     if (def?.toolKind === 'bow') {
       if (this.mode !== 'creative' && countItem(actor.inventory, 'arrow') <= 0) {
-        if (actor.isLocal) this.callbacks.onToast?.('Out of arrows — craft more at a workbench')
+        this.toast(actor, 'Out of arrows — craft more at a workbench')
         return false
       }
       if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, 'arrow', 1)
@@ -1199,11 +1199,11 @@ export class GameEngine {
         color: shootingDown ? '#ffe97d' : '#f2eee4',
       })
       this.damageToolDurability(actor)
-      if (actor.isLocal) {
-        audio.play('arrow')
-        this.telemetry.swings++
+      if (seat) {
+        this.sound(actor, 'arrow')
+        seat.telemetry.swings++
         if (shootingDown) {
-          this.spawnPopup(actor.plane, actor.x, actor.y - 12, 'Elevated shot', '#ffe97d')
+          this.popup(actor, actor.x, actor.y - 12, 'Elevated shot', '#ffe97d')
         }
       }
       return true
@@ -1214,21 +1214,18 @@ export class GameEngine {
     actor.staminaRegenDelay = 0.45
     actor.attackCooldown = 0.22
     actor.swingTimer = 0.16
-    if (actor.isLocal) this.telemetry.swings++
+    if (seat) seat.telemetry.swings++
 
     const dirVec = this.dirVector(actor.dir)
     const hitX = targetOverride ? target.tx * 16 + 8 : actor.x + dirVec.x * 16
     const hitY = targetOverride ? target.ty * 16 + 8 : actor.y + dirVec.y * 16
 
-    // Crisp white Minicraft crescent slash arc!
-    this.slashes.push({
+    this.effect({
+      type: 'slash',
       plane: actor.plane,
       x: actor.x + dirVec.x * 14,
       y: actor.y + dirVec.y * 14,
       dir: actor.dir,
-      color: '#ffffff',
-      life: 0.14,
-      maxLife: 0.14,
     })
 
     // 1. Check Boss hits first
@@ -1257,11 +1254,10 @@ export class GameEngine {
 
     if (hitEntity) {
       this.damageToolDurability(actor)
-      if (actor.isLocal) {
-        audio.play('hit')
-        this.screenShake = Math.max(this.screenShake, 2.5)
-        this.hitStopTimer = 0.02
-        this.telemetry.hitsLanded++
+      if (seat) {
+        this.sound(actor, 'hit')
+        this.impact(actor, 2.5, 0.02)
+        seat.telemetry.hitsLanded++
       }
       return true
     }
@@ -1273,14 +1269,14 @@ export class GameEngine {
     if (def?.toolKind === 'hoe' && (targetTile === TileId.GRASS || targetTile === TileId.DIRT)) {
       this.applyTileChange(actor.plane, tx, ty, TileId.FARMLAND, actor.id)
       this.damageToolDurability(actor)
-      if (actor.isLocal) audio.play('chop')
+      this.sound(actor, 'chop')
       return true
     }
 
     if (def?.toolKind === 'shovel' && targetTile === TileId.GRASS) {
       this.applyTileChange(actor.plane, tx, ty, TileId.PATH, actor.id)
       this.damageToolDurability(actor)
-      if (actor.isLocal) audio.play('chop')
+      this.sound(actor, 'chop')
       return true
     }
 
@@ -1289,7 +1285,7 @@ export class GameEngine {
       // Smart auto-tool for human players: swinging a sword/hands at a tree or rock auto-uses their best Axe/Pickaxe!
       let activeDef = def
       if (
-        actor.isLocal &&
+        seat &&
         mineInfo.toolPreferred !== 'any' &&
         activeDef?.toolKind !== mineInfo.toolPreferred
       ) {
@@ -1313,11 +1309,11 @@ export class GameEngine {
       const matchingTool =
         mineInfo.toolPreferred === 'any' || activeDef?.toolKind === mineInfo.toolPreferred
       if (this.mode !== 'creative' && toolTier < mineInfo.minTier) {
-        if (actor.isLocal) {
-          audio.play('mine')
+        if (seat) {
+          this.sound(actor, 'mine')
           const tierNames = ['Hand', 'Wood', 'Rock', 'Iron', 'Gold', 'Gem', 'Obsidian']
           const needed = tierNames[mineInfo.minTier] ?? `Tier ${mineInfo.minTier}`
-          this.spawnPopup(actor.plane, tx * 16 + 8, ty * 16, `Need ${needed} Pickaxe`, '#ff9c9c')
+          this.popup(actor, tx * 16 + 8, ty * 16, `Need ${needed} Pickaxe`, '#ff9c9c')
         }
         return true
       }
@@ -1330,9 +1326,13 @@ export class GameEngine {
 
       const res = this.world.damageTile(actor.plane, tx, ty, power, mineInfo.hp)
       this.emitBurst(actor.plane, tx * 16 + 8, ty * 16 + 8, mineInfo.toolPreferred === 'axe' ? '#a67442' : '#cfd6e0', 5)
-      if (actor.isLocal) {
-        audio.play(mineInfo.toolPreferred === 'axe' ? 'chop' : 'mine')
-        this.screenShake = Math.max(this.screenShake, 1.5)
+      if (seat) {
+        this.sound(actor, mineInfo.toolPreferred === 'axe' ? 'chop' : 'mine')
+        this.impact(actor, 1.5)
+      }
+      if (this.headless) {
+        const damage = res.broken ? 0 : res.progress * mineInfo.hp
+        this.effect({ type: 'crack', plane: actor.plane, tx, ty, damage })
       }
       if (res.broken) {
         this.applyTileChange(actor.plane, tx, ty, mineInfo.becomes, actor.id)
@@ -1342,15 +1342,15 @@ export class GameEngine {
         }
         actor.score += mineInfo.score
         this.damageToolDurability(actor)
-        if (actor.isLocal) {
-          this.telemetry.tilesMined++
-          this.advanceQuestForMine(targetTile, mineInfo.dropId)
+        if (seat) {
+          seat.telemetry.tilesMined++
+          this.advanceQuestForMine(seat, targetTile, mineInfo.dropId)
         }
       }
       return true
     }
 
-    if (actor.isLocal) audio.play('swing')
+    this.sound(actor, 'swing')
     return true
   }
 
@@ -1376,8 +1376,9 @@ export class GameEngine {
   }
 
   interactAt(actor: ActorState, tx: number, ty: number): boolean {
+    const seat = this.seatOf(actor)
     // Check Wandering Trader bot nearby!
-    if (actor.isLocal) {
+    if (seat) {
       const trader = this.bots.find(
         (b) =>
           b.botRole === 'trader' &&
@@ -1385,7 +1386,7 @@ export class GameEngine {
           Math.hypot(b.x - actor.x, b.y - actor.y) < 34,
       )
       if (trader) {
-        this.callbacks.onOpenTrader?.()
+        this.notify(actor, { type: 'openTrader' })
         return true
       }
     }
@@ -1394,12 +1395,12 @@ export class GameEngine {
     const tile = this.world.getTile(actor.plane, tx, ty)
     if (tile === TileId.DOOR_CLOSED) {
       this.applyTileChange(actor.plane, tx, ty, TileId.DOOR_OPEN, actor.id)
-      if (actor.isLocal) audio.play('chest')
+      this.sound(actor, 'chest')
       return true
     }
     if (tile === TileId.DOOR_OPEN) {
       this.applyTileChange(actor.plane, tx, ty, TileId.DOOR_CLOSED, actor.id)
-      if (actor.isLocal) audio.play('chest')
+      this.sound(actor, 'chest')
       return true
     }
 
@@ -1417,17 +1418,17 @@ export class GameEngine {
       if (this.dayTime01 >= 0.58) {
         this.dayTime01 = 0.12 // Skip night to sunlit morning!
       }
-      if (actor.isLocal) {
-        audio.play('quest')
-        this.callbacks.onToast?.('Spawn point saved! Rested until morning.')
+      if (seat) {
+        this.sound(actor, 'quest')
+        this.toast(actor, 'Spawn point saved! Rested until morning.')
       }
       return true
     }
 
     if (furn.type === 'chest') {
-      if (actor.isLocal) {
-        audio.play('chest')
-        this.callbacks.onOpenChest?.(furn)
+      if (seat) {
+        this.sound(actor, 'chest')
+        this.notify(actor, { type: 'openChest', chestId: furn.id })
       }
       return true
     }
@@ -1440,9 +1441,9 @@ export class GameEngine {
       furn.type === 'enchanter' ||
       furn.type === 'loom'
     ) {
-      if (actor.isLocal) {
-        audio.play('click')
-        this.callbacks.onOpenStation?.(furn.type, furn)
+      if (seat) {
+        this.sound(actor, 'click')
+        this.notify(actor, { type: 'openStation', station: furn.type })
       }
       return true
     }
@@ -1451,6 +1452,7 @@ export class GameEngine {
   }
 
   tryPlaneTransitionAt(actor: ActorState, tx: number, ty: number): boolean {
+    const seat = this.seatOf(actor)
     const tile = this.world.getTile(actor.plane, tx, ty)
     if (
       tile !== TileId.LADDER_UP &&
@@ -1467,8 +1469,8 @@ export class GameEngine {
     const manhattan = Math.abs(tx - ownTx) + Math.abs(ty - ownTy)
     const tileDist = Math.hypot(tx - ownTx, ty - ownTy)
     if (tileDist > 2.25 || !this.hasClearLineToTile(actor, tx, ty)) {
-      if (actor.isLocal && tile === TileId.STAIRS_UP && actor.plane === 0) {
-        this.callbacks.onToast?.('Sky Arena is sealed by Hard Rock — mine through with a Gem Pickaxe.')
+      if (seat && tile === TileId.STAIRS_UP && actor.plane === 0) {
+        this.toast(actor, 'Sky Arena is sealed by Hard Rock — mine through with a Gem Pickaxe.')
       }
       return false
     }
@@ -1482,8 +1484,8 @@ export class GameEngine {
           !isSolidTile(this.world.getTile(0, tx, ty + 1)) ||
           !isSolidTile(this.world.getTile(0, tx, ty - 1))
         if (manhattan > 1 || !hasOpenEntry) {
-          if (actor.isLocal) {
-            this.callbacks.onToast?.('Sky Arena is sealed by Hard Rock — forge a Gem Pickaxe in Depths -3.')
+          if (seat) {
+            this.toast(actor, 'Sky Arena is sealed by Hard Rock — forge a Gem Pickaxe in Depths -3.')
           }
           return false
         }
@@ -1496,11 +1498,11 @@ export class GameEngine {
       actor.x = tx * 16 + 8
       actor.y = ty * 16 + 8
       actor.attackCooldown = 0.3
-      if (actor.isLocal) {
-        audio.play('ladder')
-        this.telemetry.highestPlaneReached = Math.max(this.telemetry.highestPlaneReached, targetPlane) as PlaneId
-        this.callbacks.onToast?.(`Ascended to ${PLANE_META[targetPlane].code} — ${PLANE_META[targetPlane].name}`)
-        this.advanceQuestForPlane(targetPlane)
+      if (seat) {
+        this.sound(actor, 'ladder')
+        seat.telemetry.highestPlaneReached = Math.max(seat.telemetry.highestPlaneReached, targetPlane) as PlaneId
+        this.toast(actor, `Ascended to ${PLANE_META[targetPlane].code} — ${PLANE_META[targetPlane].name}`)
+        this.advanceQuestForPlane(seat, targetPlane)
       }
       return true
     }
@@ -1513,11 +1515,11 @@ export class GameEngine {
       actor.x = tx * 16 + 8
       actor.y = ty * 16 + 8
       actor.attackCooldown = 0.3
-      if (actor.isLocal) {
-        audio.play('ladder')
-        this.telemetry.deepestPlaneReached = Math.min(this.telemetry.deepestPlaneReached, targetPlane) as PlaneId
-        this.callbacks.onToast?.(`Descended to ${PLANE_META[targetPlane].code} — ${PLANE_META[targetPlane].name}`)
-        this.advanceQuestForPlane(targetPlane)
+      if (seat) {
+        this.sound(actor, 'ladder')
+        seat.telemetry.deepestPlaneReached = Math.min(seat.telemetry.deepestPlaneReached, targetPlane) as PlaneId
+        this.toast(actor, `Descended to ${PLANE_META[targetPlane].code} — ${PLANE_META[targetPlane].name}`)
+        this.advanceQuestForPlane(seat, targetPlane)
       }
       return true
     }
@@ -1525,6 +1527,7 @@ export class GameEngine {
   }
 
   placeTileItem(actor: ActorState, itemId: string, tx: number, ty: number): boolean {
+    const seat = this.seatOf(actor)
     const def = getItemDef(itemId)
     if (def.placesTile === undefined) return false
     if (this.mode !== 'creative' && countItem(actor.inventory, itemId) <= 0) return false
@@ -1533,25 +1536,25 @@ export class GameEngine {
     if (def.placesTile === TileId.LADDER_UP) {
       const diffs = this.world.placeVerticalLadder(actor.plane, tx, ty)
       if (diffs.length === 0) return false
-      for (const d of diffs) this.callbacks.onTileDiff?.({ ...d, by: actor.id })
-      if (actor.isLocal) {
-        audio.play('ladder')
-        this.telemetry.laddersBuilt++
-        this.callbacks.onToast?.('Sky Ladder placed! Press E on it to climb up!')
+      for (const d of diffs) this.hooks.onTileDiff?.({ ...d, by: actor.id })
+      if (seat) {
+        this.sound(actor, 'ladder')
+        seat.telemetry.laddersBuilt++
+        this.toast(actor, 'Sky Ladder placed! Press E on it to climb up!')
       }
     } else {
       this.applyTileChange(actor.plane, tx, ty, def.placesTile, actor.id)
-      if (actor.isLocal) audio.play('place')
+      this.sound(actor, 'place')
     }
 
     if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, itemId, 1)
     actor.score += 6
     actor.attackCooldown = 0.22
 
-    if (actor.isLocal) {
-      this.telemetry.tilesPlaced++
+    if (seat) {
+      seat.telemetry.tilesPlaced++
       if (def.placesTile === TileId.WOOD_FLOOR && actor.plane === 0) {
-        this.advanceQuest('ch1_shelter', 1)
+        this.advanceQuest(seat, 'ch1_shelter', 1)
       }
       if (
         actor.plane >= 1 &&
@@ -1559,13 +1562,14 @@ export class GameEngine {
           def.placesTile === TileId.STONE_FLOOR ||
           def.placesTile === TileId.RAILING)
       ) {
-        this.advanceQuest('ch3_ladder_fort', 1)
+        this.advanceQuest(seat, 'ch3_ladder_fort', 1)
       }
     }
     return true
   }
 
   placeFurnitureItem(actor: ActorState, itemId: string, tx: number, ty: number): boolean {
+    const seat = this.seatOf(actor)
     const def = getItemDef(itemId)
     if (!def.placesFurniture) return false
     if (this.mode !== 'creative' && countItem(actor.inventory, itemId) <= 0) return false
@@ -1588,11 +1592,11 @@ export class GameEngine {
     if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, itemId, 1)
     actor.score += 15
     actor.attackCooldown = 0.25
-    if (actor.isLocal) {
-      audio.play('place')
-      this.telemetry.tilesPlaced++
-      if (def.placesFurniture === 'workbench' && this.telemetry.timeToWorkbenchSec === null) {
-        this.telemetry.timeToWorkbenchSec = Math.round(this.timeSec)
+    if (seat) {
+      this.sound(actor, 'place')
+      seat.telemetry.tilesPlaced++
+      if (def.placesFurniture === 'workbench' && seat.telemetry.timeToWorkbenchSec === null) {
+        seat.telemetry.timeToWorkbenchSec = Math.round(seat.playSec)
       }
     }
     return true
@@ -1617,7 +1621,7 @@ export class GameEngine {
       tile === TileId.LADDER_UP ||
       this.world.getFurnitureAt(actor.plane, tx, ty)
     ) {
-      if (actor.isLocal) this.callbacks.onToast?.('Cannot place furniture on stairs or blocked tile.')
+      this.toast(actor, 'Cannot place furniture on stairs or blocked tile.')
       return false
     }
     carried.plane = actor.plane
@@ -1626,19 +1630,20 @@ export class GameEngine {
     this.world.addFurniture(carried)
     actor.carryingFurniture = null
     actor.attackCooldown = 0.25
-    if (actor.isLocal) audio.play('place')
+    this.sound(actor, 'place')
     return true
   }
 
   consumeItem(actor: ActorState, itemId: string): boolean {
+    const seat = this.seatOf(actor)
     const def = getItemDef(itemId)
     if (this.mode !== 'creative' && countItem(actor.inventory, itemId) <= 0) return false
 
     if (def.armorTier) {
       actor.armor = def.armorTier
-      if (actor.isLocal) {
-        audio.play('craft')
-        this.callbacks.onToast?.(`Equipped ${def.name}!`)
+      if (seat) {
+        this.sound(actor, 'craft')
+        this.toast(actor, `Equipped ${def.name}!`)
       }
       return true
     }
@@ -1647,9 +1652,9 @@ export class GameEngine {
       actor.maxHp += 2
       actor.hp = actor.maxHp
       if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, itemId, 1)
-      if (actor.isLocal) {
-        audio.play('quest')
-        this.callbacks.onToast?.('Obsidian Heart absorbed! Permanent +2 Max HP!')
+      if (seat) {
+        this.sound(actor, 'quest')
+        this.toast(actor, 'Obsidian Heart absorbed! Permanent +2 Max HP!')
       }
       return true
     }
@@ -1662,9 +1667,9 @@ export class GameEngine {
       if (def.potionKind === 'strength') actor.buffs.strengthUntil = this.timeSec + 45
       if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, itemId, 1)
       actor.attackCooldown = 0.3
-      if (actor.isLocal) {
-        audio.play('eat')
-        this.spawnPopup(actor.plane, actor.x, actor.y - 10, def.name, '#b0ebff')
+      if (seat) {
+        this.sound(actor, 'eat')
+        this.popup(actor, actor.x, actor.y - 10, def.name, '#b0ebff')
       }
       return true
     }
@@ -1674,9 +1679,9 @@ export class GameEngine {
       actor.hunger = Math.min(actor.maxHunger, actor.hunger + (def.foodHunger ?? 0))
       if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, itemId, 1)
       actor.attackCooldown = 0.25
-      if (actor.isLocal) {
-        audio.play('eat')
-        this.spawnPopup(actor.plane, actor.x, actor.y - 10, `+${def.foodHeal ?? 0} HP`, '#85e885')
+      if (seat) {
+        this.sound(actor, 'eat')
+        this.popup(actor, actor.x, actor.y - 10, `+${def.foodHeal ?? 0} HP`, '#85e885')
       }
       return true
     }
@@ -1684,48 +1689,117 @@ export class GameEngine {
   }
 
   craftForPlayer(recipeId: string): boolean {
+    return this.craft(this.self, recipeId)
+  }
+
+  craft(seat: PlayerSeat, recipeId: string): boolean {
+    const { actor, telemetry } = seat
+    const free = this.mode === 'creative'
     const recipe = RECIPES.find((r) => r.id === recipeId)
-    if (!recipe) return false
-    if (!canCraft(this.player.inventory, recipe, this.mode === 'creative')) return false
-    if (!craftRecipe(this.player.inventory, recipe, this.mode === 'creative')) return false
+    if (!recipe || !canCraft(actor.inventory, recipe, free)) return false
+    if (!craftRecipe(actor.inventory, recipe, free)) return false
 
-    this.player.score += recipe.scoreReward
-    this.telemetry.itemsCrafted++
-    audio.play('craft')
+    actor.score += recipe.scoreReward
+    telemetry.itemsCrafted++
+    this.sound(actor, 'craft')
     // A full hotbar sends new items to the Bag: say so, or the item seems to vanish.
-    const slot = this.player.inventory.findIndex((it) => it.id === recipe.outputId)
-    if (slot >= 9) {
-      this.callbacks.onToast?.(`${getItemDef(recipe.outputId).name} went to your Bag`)
-    }
+    const slot = actor.inventory.findIndex((it) => it.id === recipe.outputId)
+    if (slot >= 9) this.toast(actor, `${getItemDef(recipe.outputId).name} went to your Bag`)
 
-    if (recipe.outputId === 'workbench' && this.telemetry.timeToWorkbenchSec === null) {
-      this.telemetry.timeToWorkbenchSec = Math.round(this.timeSec)
-      this.advanceQuest('ch1_shelter', 2)
+    if (recipe.outputId === 'workbench' && telemetry.timeToWorkbenchSec === null) {
+      telemetry.timeToWorkbenchSec = Math.round(seat.playSec)
+      this.advanceQuest(seat, 'ch1_shelter', 2)
     }
     if (recipe.outputId === 'iron_bar' || recipe.outputId.startsWith('iron_')) {
-      this.advanceQuest('ch2_iron_gear', 1)
+      this.advanceQuest(seat, 'ch2_iron_gear', 1)
     }
-    if (recipe.outputId.startsWith('gem_')) {
-      this.advanceQuest('ch5_gem_tools', 1)
-    }
+    if (recipe.outputId.startsWith('gem_')) this.advanceQuest(seat, 'ch5_gem_tools', 1)
     return true
   }
 
   executeTraderOffer(offerId: string): boolean {
+    return this.trade(this.player, offerId)
+  }
+
+  trade(actor: ActorState, offerId: string): boolean {
     const offer = TRADER_OFFERS.find((o) => o.id === offerId)
     if (!offer) return false
-    if (this.mode !== 'creative' && countItem(this.player.inventory, offer.costItem) < offer.costCount) {
-      return false
-    }
     if (this.mode !== 'creative') {
-      removeItemFromInventory(this.player.inventory, offer.costItem, offer.costCount)
+      if (countItem(actor.inventory, offer.costItem) < offer.costCount) return false
+      removeItemFromInventory(actor.inventory, offer.costItem, offer.costCount)
     }
-    addItemToInventory(this.player.inventory, offer.giveItem, offer.giveCount)
-    this.player.score += 20
+    addItemToInventory(actor.inventory, offer.giveItem, offer.giveCount)
+    actor.score += 20
     const traderBrain = this.botBrains.get('bot_trader')
     if (traderBrain) traderBrain.kpis.tradesCompleted++
-    audio.play('craft')
-    this.callbacks.onToast?.(`Traded with oak_tessa: +${offer.giveCount} ${getItemDef(offer.giveItem).name}`)
+    this.sound(actor, 'craft')
+    this.toast(actor, `Traded with oak_tessa: +${offer.giveCount} ${getItemDef(offer.giveItem).name}`)
+    return true
+  }
+
+  /** Whether the wandering trader is close enough to deal with. */
+  isTraderNear(actor: ActorState): boolean {
+    return this.bots.some(
+      (bot) =>
+        bot.alive &&
+        bot.botRole === 'trader' &&
+        bot.plane === actor.plane &&
+        Math.hypot(bot.x - actor.x, bot.y - actor.y) < 96,
+    )
+  }
+
+  selectHotbar(actor: ActorState, index: number): void {
+    if (Number.isInteger(index) && index >= 0 && index < 9) actor.hotbarIndex = index
+  }
+
+  /** Clicking a bag slot: eat, drink or wear it, equip it, or bring it into the hotbar. */
+  useSlot(actor: ActorState, index: number): void {
+    const item = actor.inventory[index]
+    if (!item || !actor.alive) return
+    const { category } = getItemDef(item.id)
+    if (category === 'food' || category === 'potion' || category === 'armor') {
+      this.consumeItem(actor, item.id)
+    } else {
+      this.equipSlot(actor, index)
+    }
+  }
+
+  /** Holds the item in a slot, swapping it with the held one when it sits outside the hotbar. */
+  equipSlot(actor: ActorState, index: number): void {
+    const item = actor.inventory[index]
+    if (!item) return
+    if (index < 9) {
+      actor.hotbarIndex = index
+      return
+    }
+    const held = actor.inventory[actor.hotbarIndex]
+    if (!held) return
+    actor.inventory[actor.hotbarIndex] = item
+    actor.inventory[index] = held
+  }
+
+  findChest(chestId: string): FurnitureEntity | null {
+    return this.world.furniture.find((f) => f.id === chestId && f.type === 'chest') ?? null
+  }
+
+  /** Moves up to five of an item between a chest and the player standing at it. */
+  moveChestItem(
+    actor: ActorState,
+    chestId: string,
+    itemId: string,
+    direction: 'take' | 'put',
+  ): boolean {
+    const chest = this.findChest(chestId)
+    if (!chest || !actor.alive || chest.plane !== actor.plane) return false
+    if (Math.hypot(chest.tx * 16 + 8 - actor.x, chest.ty * 16 + 8 - actor.y) > 64) return false
+    const chestItems = (chest.chestItems ??= [])
+    const from = direction === 'take' ? chestItems : actor.inventory
+    const to = direction === 'take' ? actor.inventory : chestItems
+    const stack = from.find((it) => it.id === itemId)
+    if (!stack) return false
+    const count = Math.min(stack.count, 5)
+    if (!removeItemFromInventory(from, itemId, count)) return false
+    addItemToInventory(to, itemId, count)
     return true
   }
 
@@ -1738,14 +1812,14 @@ export class GameEngine {
       const name = getItemDef(item.id).name
       actor.inventory.splice(actor.hotbarIndex, 1)
       actor.hotbarIndex = Math.max(0, Math.min(actor.hotbarIndex, actor.inventory.length - 1))
-      if (actor.isLocal) this.callbacks.onToast?.(`${name} broke!`)
+      this.toast(actor, `${name} broke!`)
     }
   }
 
   private damageMob(
     mob: MobEntity,
     dmg: number,
-    attacker: ActorState,
+    attacker: ActorState | null,
     kbX: number,
     kbY: number,
   ): void {
@@ -1763,9 +1837,11 @@ export class GameEngine {
     if (mob.hp <= 0) {
       const idx = this.mobs.indexOf(mob)
       if (idx >= 0) this.mobs.splice(idx, 1)
-      attacker.score += mob.hostile ? 25 + mob.level * 10 : 12
-      const brain = this.botBrains.get(attacker.id)
-      if (brain) brain.kpis.mobsSlain++
+      if (attacker) {
+        attacker.score += mob.hostile ? 25 + mob.level * 10 : 12
+        const brain = this.botBrains.get(attacker.id)
+        if (brain) brain.kpis.mobsSlain++
+      }
 
       const dropTable: Record<MobKind, Array<[string, number]>> = {
         zombie: [['cloth', 1], ['iron_ore', 1]],
@@ -1784,7 +1860,7 @@ export class GameEngine {
     }
   }
 
-  private damageBoss(boss: BossEntity, dmg: number, attacker: ActorState): void {
+  private damageBoss(boss: BossEntity, dmg: number, attacker: ActorState | null): void {
     boss.hp -= dmg
     boss.hurtTimer = 0.2
     // Classic Minicraft Air Wizard mechanic: hits briefly interrupt his volley!
@@ -1798,29 +1874,42 @@ export class GameEngine {
     if (boss.hp <= 0 && !boss.defeated) {
       boss.hp = 0
       boss.defeated = true
-      attacker.score += 500
-      if (attacker.isLocal || boss.plane === this.player.plane) {
-        audio.play('quest')
-        this.screenShake = 8
-        this.telemetry.bossesSlain.push(boss.kind)
-        for (const drop of getBossDrops(boss.kind)) {
-          this.spawnDrop(boss.plane, boss.x, boss.y, drop.id, drop.count)
-        }
-        this.pushChat({
-          id: `boss_${this.seq++}`,
-          sender: 'Realm',
-          senderId: 'system',
-          text: `${attacker.displayName || attacker.handle} vanquished ${boss.name}!`,
-          at: Date.now(),
-          system: true,
-        })
-        if (boss.kind === 'air_wizard') this.advanceQuest('ch6_air_wizard', 1)
-        if (boss.kind === 'obsidian_knight') this.advanceQuest('ch7_obsidian_dungeon', 1)
-        if (boss.kind === 'magma_wyrm') this.advanceQuest('ch8_magma_wyrm', 1)
-        if (boss.kind === 'frost_titan') this.frostTitanRespawnTimer = 180
-        this.callbacks.onBossDefeated?.(boss)
-      }
+      if (attacker) attacker.score += 500
+      if (this.bossRespawnSec !== null) boss.respawnTimer = this.bossRespawnSec
+      this.rewardBossKill(boss, attacker)
     }
+  }
+
+  /** Everyone fighting on the boss's plane shares the credit. */
+  private rewardBossKill(boss: BossEntity, attacker: ActorState | null): void {
+    const heroes = this.seats.filter(
+      (seat) => !seat.away && (seat.actor === attacker || seat.actor.plane === boss.plane),
+    )
+    if (heroes.length === 0) return
+    if (boss.kind === 'frost_titan') this.frostTitanRespawnTimer = FROST_TITAN_RESPAWN_SEC
+    for (const drop of getBossDrops(boss.kind)) {
+      this.spawnDrop(boss.plane, boss.x, boss.y, drop.id, drop.count)
+    }
+    const slayer = attacker ? attacker.displayName || attacker.handle : 'A turret'
+    this.announce(`${slayer} vanquished ${boss.name}!`)
+    for (const seat of heroes) {
+      this.sound(seat.actor, 'quest')
+      this.impact(seat.actor, 8)
+      seat.telemetry.bossesSlain.push(boss.kind)
+      if (boss.kind === 'air_wizard') this.advanceQuest(seat, 'ch6_air_wizard', 1)
+      if (boss.kind === 'obsidian_knight') this.advanceQuest(seat, 'ch7_obsidian_dungeon', 1)
+      if (boss.kind === 'magma_wyrm') this.advanceQuest(seat, 'ch8_magma_wyrm', 1)
+      this.notify(seat.actor, { type: 'bossDefeated', kind: boss.kind, name: boss.name })
+    }
+  }
+
+  private reviveBoss(boss: BossEntity): void {
+    boss.defeated = false
+    boss.respawnTimer = undefined
+    boss.hp = boss.maxHp
+    boss.plane = this.bossHomePlanes.get(boss.id) ?? boss.plane
+    boss.x = boss.spawnX
+    boss.y = boss.spawnY
   }
 
   damageActor(
@@ -1831,7 +1920,8 @@ export class GameEngine {
     kbY: number,
   ): void {
     if (!actor.alive || actor.hurtTimer > 0) return
-    if (actor.isLocal && this.mode === 'creative') return
+    const seat = this.seatOf(actor)
+    if (seat && (seat.away || this.mode === 'creative')) return
 
     const armorDef = actor.armor
       ? (getItemDef(`${actor.armor}_armor`).armorDefense ?? 0)
@@ -1849,17 +1939,17 @@ export class GameEngine {
     }
 
     this.spawnPopup(actor.plane, actor.x, actor.y - 10, `-${dmg}`, '#ff4d5a')
-    if (actor.isLocal) {
-      audio.play('hurt')
-      this.screenShake = Math.max(this.screenShake, 5)
+    if (seat) {
+      this.sound(actor, 'hurt')
+      this.impact(actor, 5)
     }
 
     if (actor.hp <= 0) {
       actor.alive = false
       actor.respawnTimer = 3.0
-      if (actor.isLocal) {
-        this.telemetry.causeOfDeath = source
-        this.callbacks.onToast?.(`Defeated by ${source}! Respawning at bed/camp...`)
+      if (seat) {
+        seat.telemetry.causeOfDeath = source
+        this.toast(actor, `Defeated by ${source}! Respawning at bed/camp...`)
       } else {
         const brain = this.botBrains.get(actor.id)
         if (brain) brain.kpis.deaths++
@@ -1963,18 +2053,16 @@ export class GameEngine {
       if (boss.defeated && boss.kind === 'frost_titan' && this.frostTitanRespawnTimer > 0) {
         this.frostTitanRespawnTimer -= dt
         if (this.frostTitanRespawnTimer <= 0) {
-          boss.defeated = false
-          boss.hp = boss.maxHp
-          boss.x = boss.spawnX
-          boss.y = boss.spawnY
-          this.pushChat({
-            id: `ft_${this.seq++}`,
-            sender: 'Realm',
-            senderId: 'system',
-            text: 'World Boss Event: The Frost Titan has awakened in the North Mountains!',
-            at: Date.now(),
-            system: true,
-          })
+          this.reviveBoss(boss)
+          this.announce('World Boss Event: The Frost Titan has awakened in the North Mountains!')
+        }
+        continue
+      }
+      if (boss.defeated && boss.respawnTimer !== undefined) {
+        boss.respawnTimer -= dt
+        if (boss.respawnTimer <= 0) {
+          this.reviveBoss(boss)
+          this.announce(`${boss.name} has returned!`)
         }
         continue
       }
@@ -1986,9 +2074,10 @@ export class GameEngine {
         damageActor: (a, dmg, src, kbX, kbY) => this.damageActor(a, dmg, src, kbX, kbY),
         emitParticle: (plane, x, y, color, count) => this.emitBurst(plane, x, y, color, count),
         onBossRoar: (b) => {
-          if (b.plane === this.player.plane) {
-            audio.play('boss_roar')
-            this.screenShake = 5
+          for (const human of this.presentHumans) {
+            if (human.plane !== b.plane) continue
+            this.sound(human, 'boss_roar')
+            this.impact(human, 5)
           }
         },
       })
@@ -2011,7 +2100,7 @@ export class GameEngine {
       this.projectiles.push({
         id: `tb_${this.seq++}`,
         kind: 'turret_bolt',
-        ownerId: f.ownerId ?? this.player.id,
+        ownerId: f.ownerId ?? '',
         ownerTeam: 'player',
         plane: f.plane,
         targetPlane: f.plane,
@@ -2061,7 +2150,7 @@ export class GameEngine {
         }
         if (hit) this.projectiles.splice(i, 1)
       } else {
-        const owner = this.allActors.find((a) => a.id === p.ownerId) ?? this.player
+        const owner = this.allActors.find((a) => a.id === p.ownerId) ?? this.localSeat?.actor ?? null
         let hit = false
         for (const boss of this.bosses) {
           if (boss.defeated || boss.plane !== p.targetPlane) continue
@@ -2114,10 +2203,8 @@ export class GameEngine {
         }
         if (dist < 16) {
           addItemToInventory(a.inventory, d.itemId, d.count)
-          if (a.isLocal) {
-            audio.play('pickup')
-            this.spawnPopup(d.plane, d.x, d.y - 6, `+${d.count} ${getItemDef(d.itemId).name}`, '#f2e880')
-          }
+          this.sound(a, 'pickup')
+          this.popup(a, d.x, d.y - 6, `+${d.count} ${getItemDef(d.itemId).name}`, '#f2e880')
           this.drops.splice(i, 1)
           picked = true
           break
@@ -2131,48 +2218,71 @@ export class GameEngine {
     this.cropGrowTimer += dt
     if (this.cropGrowTimer >= 6) {
       this.cropGrowTimer = 0
-      const cx = Math.floor(this.player.x / 16)
-      const cy = Math.floor(this.player.y / 16)
-      for (let dy = -16; dy <= 16; dy++) {
-        for (let dx = -16; dx <= 16; dx++) {
-          const tx = cx + dx
-          const ty = cy + dy
-          const t = this.world.getTile(0, tx, ty)
-          if (t === TileId.WHEAT_1 && this.rng() < 0.35) {
-            this.world.setTile(0, tx, ty, TileId.WHEAT_2)
-          } else if (t === TileId.WHEAT_2 && this.rng() < 0.35) {
-            this.world.setTile(0, tx, ty, TileId.WHEAT_3)
-          }
-        }
-      }
+      this.growCrops()
     }
-
-    // Nighttime & cave ambient hostile spawning (disabled on peaceful Tutorial Island!)
+    // Peaceful Tutorial Island never spawns hostiles.
     if (this.mode === 'tutorial') return
     this.mobSpawnTimer += dt
-    if (this.mobSpawnTimer >= 8 && this.mobs.length < 32) {
+    if (this.mobSpawnTimer >= 8) {
       this.mobSpawnTimer = 0
-      const isNight = this.dayTime01 >= 0.66 && this.dayTime01 <= 0.92
-      const plane = this.player.plane
-      if (plane < 0 || (plane === 0 && isNight)) {
-        const ang = this.rng() * Math.PI * 2
-        const dist = 120 + this.rng() * 90
-        const sx = Math.max(32, Math.min(WORLD_SIZE * 16 - 32, this.player.x + Math.cos(ang) * dist))
-        const sy = Math.max(32, Math.min(WORLD_SIZE * 16 - 32, this.player.y + Math.sin(ang) * dist))
-        if (!this.world.isBlockedAtPixel(plane, sx, sy, 6)) {
-          const pool: MobKind[] =
-            plane === 0
-              ? ['zombie', 'slime']
-              : plane === -1
-                ? ['zombie', 'slime']
-                : plane === -2
-                  ? ['skeleton', 'snake']
-                  : ['creeper', 'knight', 'skeleton']
-          const kind = pool[Math.floor(this.rng() * pool.length)]
-          this.spawnMobEntity(kind, plane, sx, sy, true)
+      this.spawnHostilesNearPlayers()
+    }
+  }
+
+  /** Wheat near any player grows; a field shared by two players still grows once. */
+  private growCrops(): void {
+    const visited = new Set<number>()
+    for (const human of this.presentHumans) {
+      const cx = Math.floor(human.x / 16)
+      const cy = Math.floor(human.y / 16)
+      for (let ty = cy - 16; ty <= cy + 16; ty++) {
+        for (let tx = cx - 16; tx <= cx + 16; tx++) {
+          const key = ty * WORLD_SIZE + tx
+          if (!this.world.inBounds(tx, ty) || visited.has(key)) continue
+          visited.add(key)
+          const tile = this.world.getTile(0, tx, ty)
+          if (tile !== TileId.WHEAT_1 && tile !== TileId.WHEAT_2) continue
+          if (this.rng() >= 0.35) continue
+          this.applyTileChange(0, tx, ty, tile === TileId.WHEAT_1 ? TileId.WHEAT_2 : TileId.WHEAT_3)
         }
       }
     }
+  }
+
+  private spawnHostilesNearPlayers(): void {
+    const humans = this.presentHumans
+    const cap = Math.min(MAX_MOB_CAP, BASE_MOB_CAP + (humans.length - 1) * 8)
+    const isNight = this.dayTime01 >= 0.66 && this.dayTime01 <= 0.92
+    for (const { plane, x, y } of humans) {
+      if (plane > 0 || (plane === 0 && !isNight)) continue
+      if (this.mobs.length >= cap && !this.forgetDistantMob(humans)) return
+      const ang = this.rng() * Math.PI * 2
+      const dist = 120 + this.rng() * 90
+      const sx = Math.max(32, Math.min(WORLD_SIZE * 16 - 32, x + Math.cos(ang) * dist))
+      const sy = Math.max(32, Math.min(WORLD_SIZE * 16 - 32, y + Math.sin(ang) * dist))
+      if (this.world.isBlockedAtPixel(plane, sx, sy, 6)) continue
+      const pool: MobKind[] =
+        plane >= -1
+          ? ['zombie', 'slime']
+          : plane === -2
+            ? ['skeleton', 'snake']
+            : ['creeper', 'knight', 'skeleton']
+      this.spawnMobEntity(pool[Math.floor(this.rng() * pool.length)], plane, sx, sy, true)
+    }
+  }
+
+  /** Drops one hostile that nobody is near, so a full world still has danger where people are. */
+  private forgetDistantMob(humans: ActorState[]): boolean {
+    const index = this.mobs.findIndex(
+      (mob) =>
+        mob.hostile &&
+        !humans.some(
+          (h) => h.plane === mob.plane && Math.hypot(h.x - mob.x, h.y - mob.y) < FORGOTTEN_MOB_PX,
+        ),
+    )
+    if (index < 0) return false
+    this.mobs.splice(index, 1)
+    return true
   }
 
   private updateEffects(dt: number): void {
@@ -2189,18 +2299,13 @@ export class GameEngine {
     }
   }
 
-  private updateMusicTheme(): void {
-    const activeBoss = this.bosses.some(
-      (b) =>
-        !b.defeated &&
-        b.plane === this.player.plane &&
-        Math.hypot(b.x - this.player.x, b.y - this.player.y) < 240,
+  /** The music that fits where this screen's player is. */
+  musicTheme(): MusicTheme {
+    const { plane, x, y } = this.player
+    const nearBoss = this.bosses.some(
+      (b) => !b.defeated && b.plane === plane && Math.hypot(b.x - x, b.y - y) < 240,
     )
-    if (activeBoss) {
-      audio.setMusicTheme('boss')
-    } else {
-      audio.setMusicTheme(PLANE_META[this.player.plane].music)
-    }
+    return nearBoss ? 'boss' : PLANE_META[plane].music
   }
 
   private findNearestHostileFor(
@@ -2254,11 +2359,11 @@ export class GameEngine {
     tx: number,
     ty: number,
     tile: TileId,
-    by: string,
+    by?: string,
   ): void {
     const diff = this.world.setTile(plane, tx, ty, tile)
     if (diff) {
-      this.callbacks.onTileDiff?.({ ...diff, by })
+      this.hooks.onTileDiff?.({ ...diff, by })
     }
   }
 
@@ -2284,9 +2389,17 @@ export class GameEngine {
   }
 
   emitBurst(plane: PlaneId, x: number, y: number, color: string, count: number): void {
+    this.effect({ type: 'burst', plane, x, y, color, count })
+  }
+
+  spawnPopup(plane: PlaneId, x: number, y: number, text: string, color: string): void {
+    this.effect({ type: 'popup', plane, x, y, text, color })
+  }
+
+  private addBurst({ plane, x, y, color, count }: Extract<WorldEffect, { type: 'burst' }>): void {
     for (let i = 0; i < count; i++) {
-      const ang = this.rng() * Math.PI * 2
-      const sp = 18 + this.rng() * 44
+      const ang = Math.random() * Math.PI * 2
+      const sp = 18 + Math.random() * 44
       this.particles.push({
         plane,
         x,
@@ -2294,14 +2407,14 @@ export class GameEngine {
         vx: Math.cos(ang) * sp,
         vy: Math.sin(ang) * sp,
         color,
-        size: 2 + Math.floor(this.rng() * 2),
-        life: 0.35 + this.rng() * 0.25,
+        size: 2 + Math.floor(Math.random() * 2),
+        life: 0.35 + Math.random() * 0.25,
         maxLife: 0.6,
       })
     }
   }
 
-  spawnPopup(plane: PlaneId, x: number, y: number, text: string, color: string): void {
+  private addPopup({ plane, x, y, text, color }: Extract<WorldEffect, { type: 'popup' }>): void {
     this.particles.push({
       plane,
       x,
@@ -2316,63 +2429,75 @@ export class GameEngine {
     })
   }
 
-  private advanceQuestForMine(tile: TileId, dropId: string): void {
-    if (dropId === 'wood') this.advanceQuest('ch1_shelter', 1)
+  private advanceQuestForMine(seat: PlayerSeat, tile: TileId, dropId: string): void {
+    if (dropId === 'wood') this.advanceQuest(seat, 'ch1_shelter', 1)
     if (tile === TileId.GOLD_ORE || tile === TileId.LAPIS_ORE) {
-      this.advanceQuest('ch4_gold_caves', 1)
+      this.advanceQuest(seat, 'ch4_gold_caves', 1)
     }
   }
 
-  private advanceQuestForPlane(plane: PlaneId): void {
+  private advanceQuestForPlane(seat: PlayerSeat, plane: PlaneId): void {
     if (plane === 1) {
-      const ch3 = this.quests.find((q) => q.id === 'ch3_ladder_fort')
+      const ch3 = seat.quests.find((q) => q.id === 'ch3_ladder_fort')
       if (ch3 && !ch3.completed && ch3.progress === 0) {
-        this.advanceQuest('ch3_ladder_fort', 1)
+        this.advanceQuest(seat, 'ch3_ladder_fort', 1)
       }
     }
     if (plane === -2) {
-      const ch4 = this.quests.find((q) => q.id === 'ch4_gold_caves')
+      const ch4 = seat.quests.find((q) => q.id === 'ch4_gold_caves')
       if (ch4 && !ch4.completed && ch4.progress === 0) {
-        this.advanceQuest('ch4_gold_caves', 1)
+        this.advanceQuest(seat, 'ch4_gold_caves', 1)
       }
     }
   }
 
-  advanceQuest(id: string, delta: number): void {
-    const q = this.quests.find((c) => c.id === id)
+  advanceQuest(seat: PlayerSeat, id: string, delta: number): void {
+    const q = seat.quests.find((c) => c.id === id)
     if (!q || q.completed) return
     q.progress = Math.min(q.target, q.progress + delta)
     if (q.progress >= q.target) {
       q.completed = true
-      this.player.score += q.rewardScore
+      seat.actor.score += q.rewardScore
       if (q.rewardItem) {
-        addItemToInventory(this.player.inventory, q.rewardItem.id, q.rewardItem.count)
+        addItemToInventory(seat.actor.inventory, q.rewardItem.id, q.rewardItem.count)
       }
-      this.telemetry.chaptersCompleted++
-      audio.play('quest')
-      this.callbacks.onQuestCompleted?.(q)
+      seat.telemetry.chaptersCompleted++
+      this.sound(seat.actor, 'quest')
+      this.notify(seat.actor, { type: 'questCompleted', questId: q.id })
     }
   }
 
-  pushChat(msg: ChatMessage, broadcast = false): void {
+  /** Adds a line to the chat log. `share` passes it on to the other people in the world. */
+  pushChat(msg: ChatMessage, share = true): void {
     this.chat.push(msg)
     if (this.chat.length > 60) this.chat.shift()
-    if (broadcast) this.callbacks.onChatSent?.(msg)
+    if (share) this.hooks.onChat?.(msg)
   }
 
-  sendPlayerChat(rawText: string): void {
+  /** A line from the world itself. */
+  private announce(text: string): void {
+    this.pushChat({
+      id: `realm_${this.seq++}`,
+      sender: 'Realm',
+      senderId: 'system',
+      text,
+      at: Date.now(),
+      system: true,
+    })
+  }
+
+  say(actor: ActorState, rawText: string): void {
     const text = rawText.trim().slice(0, 140)
     if (!text) return
-    const msg: ChatMessage = {
+    this.pushChat({
       id: `chat_${this.seq++}`,
-      sender: this.player.displayName || this.player.handle,
-      senderId: this.player.id,
+      sender: actor.displayName || actor.handle,
+      senderId: actor.id,
       text,
-      plane: this.player.plane,
+      plane: actor.plane,
       at: Date.now(),
       isBot: false,
-    }
-    this.pushChat(msg, true)
+    })
   }
 
   getOnlineRoster(): Array<{
@@ -2446,7 +2571,7 @@ export class GameEngine {
     }
     for (const peer of this.remotePeers.values()) {
       if (peer.plane !== plane) continue
-      lights.push({ tx: peer.x / 16, ty: peer.y / 16, radius: 4.5 })
+      lights.push({ tx: peer.x / 16, ty: peer.y / 16, radius: peer.lightRadius })
     }
     return lights
   }

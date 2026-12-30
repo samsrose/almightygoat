@@ -1,5 +1,5 @@
-// Self-hosted Bun server for Vultr / Docker: serves the built client, runs the Hono
-// Worker app with SQLite in place of D1, and handles realtime rooms in this process.
+// Self-hosted Bun server for Vultr / Docker: serves the built client and the API,
+// stores progress in SQLite, and runs the shared worlds as Colyseus rooms in this process.
 //
 // Environment:
 //   PORT                     HTTP port (default 3000)
@@ -13,53 +13,51 @@
 //   DISCORD_PUBLIC_KEY       App Public Key (hex): verifies signed /api/discord/interactions requests
 
 import { resolve, sep } from 'node:path'
-import { createWorkerApp, type WorkerEnv } from '../worker/index'
+import type { ServeSite, ServerEnv } from './api/index'
+import { GameDatabase } from './database'
 import { discordApplicationId, syncDiscordCommands } from './discord-commands'
-import { SqliteD1 } from './d1-sqlite'
-import { REALTIME_PATH, RealtimeHub } from './realtime'
+import { startGameServer } from './game-server'
 
-function createAssets(rootDir: string) {
+function createSiteServer(rootDir: string): ServeSite {
   const root = resolve(rootDir)
   const indexFile = Bun.file(resolve(root, 'index.html'))
 
-  return {
-    async fetch(request: Request): Promise<Response> {
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return new Response('Method Not Allowed', { status: 405 })
-      }
-      const url = new URL(request.url)
-      let pathname: string
-      try {
-        pathname = decodeURIComponent(url.pathname)
-      } catch {
-        return new Response('Bad Request', { status: 400 })
-      }
-      const target = resolve(root, `.${pathname}`)
-      if (target !== root && !target.startsWith(root + sep)) {
-        return new Response('Not found', { status: 404 })
-      }
+  return async (request) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response('Method Not Allowed', { status: 405 })
+    }
+    const url = new URL(request.url)
+    let pathname: string
+    try {
+      pathname = decodeURIComponent(url.pathname)
+    } catch {
+      return new Response('Bad Request', { status: 400 })
+    }
+    const target = resolve(root, `.${pathname}`)
+    if (target !== root && !target.startsWith(root + sep)) {
+      return new Response('Not found', { status: 404 })
+    }
 
-      if (pathname !== '/' && (await Bun.file(target).exists())) {
-        const file = Bun.file(target)
-        return new Response(request.method === 'HEAD' ? null : file, {
-          headers: {
-            'Content-Type': file.type || 'application/octet-stream',
-            'Cache-Control': pathname.startsWith('/assets/')
-              ? 'public, max-age=31536000, immutable'
-              : 'no-cache',
-          },
-        })
-      }
-      if (/\.[a-z0-9]+$/i.test(pathname)) {
-        return new Response('Not found', { status: 404 })
-      }
-      if (!(await indexFile.exists())) {
-        return new Response('Client build not found. Run `bun run build` first.', { status: 500 })
-      }
-      return new Response(request.method === 'HEAD' ? null : indexFile, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' },
+    if (pathname !== '/' && (await Bun.file(target).exists())) {
+      const file = Bun.file(target)
+      return new Response(request.method === 'HEAD' ? null : file, {
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'Cache-Control': pathname.startsWith('/assets/')
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache',
+        },
       })
-    },
+    }
+    if (/\.[a-z0-9]+$/i.test(pathname)) {
+      return new Response('Not found', { status: 404 })
+    }
+    if (!(await indexFile.exists())) {
+      return new Response('Client build not found. Run `bun run build` first.', { status: 500 })
+    }
+    return new Response(request.method === 'HEAD' ? null : indexFile, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' },
+    })
   }
 }
 
@@ -68,38 +66,18 @@ const dataDir = resolve(process.env.DATA_DIR ?? resolve(import.meta.dir, '../../
 const staticDir = resolve(process.env.STATIC_DIR ?? resolve(import.meta.dir, '../../dist/client'))
 const dbPath = resolve(dataDir, 'game.sqlite')
 
-const database = new SqliteD1(dbPath)
-const hub = new RealtimeHub()
-hub.start()
-
-const env: WorkerEnv = {
+const env: ServerEnv = {
   APP_ORIGIN: process.env.APP_ORIGIN?.trim() || undefined,
   ADMIN_METRICS_SECRET: process.env.ADMIN_METRICS_SECRET?.trim() || undefined,
   DISCORD_CLIENT_ID: discordApplicationId(process.env),
   DISCORD_CLIENT_SECRET: process.env.DISCORD_CLIENT_SECRET?.trim() || undefined,
   DISCORD_BOT_TOKEN: process.env.DISCORD_BOT_TOKEN?.trim() || undefined,
   DISCORD_PUBLIC_KEY: process.env.DISCORD_PUBLIC_KEY?.trim() || undefined,
-  DB: database as unknown as D1Database,
-  REALTIME: hub.namespace() as unknown as DurableObjectNamespace,
-  ASSETS: createAssets(staticDir) as unknown as Fetcher,
+  db: new GameDatabase(dbPath),
+  serveSite: createSiteServer(staticDir),
 }
 
-const app = createWorkerApp()
-const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
-
-const server = Bun.serve({
-  port,
-  hostname: '0.0.0.0',
-  idleTimeout: 60,
-  fetch(request, bunServer) {
-    const url = new URL(request.url)
-    if (url.pathname === REALTIME_PATH) {
-      return hub.upgrade(request, bunServer)
-    }
-    return app.fetch(request, env, ctx)
-  },
-  websocket: hub.websocket,
-})
+const server = await startGameServer({ env, port })
 
 console.log(`Adventures of the Almighty on http://0.0.0.0:${server.port}`)
 console.log(`Static files: ${staticDir}`)

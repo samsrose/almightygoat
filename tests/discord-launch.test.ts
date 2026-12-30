@@ -3,8 +3,9 @@ import { discordApplicationId, syncDiscordCommands } from '../src/server/discord
 import {
   DISCORD_ENTRY_POINT_COMMAND,
   DISCORD_LAUNCH_COMMAND,
-} from '../src/worker/discord-interactions'
-import { createWorkerApp, type WorkerEnv } from '../src/worker/index'
+} from '../src/server/api/discord-interactions'
+import type { ServerEnv } from '../src/server/api/index'
+import { createTestApi, createTestDatabase, serveTestSite } from './support/server'
 
 const APP_ID = '1585867497284968541'
 const SITE = 'https://95.179.178.176'
@@ -32,21 +33,22 @@ async function createDiscordKeys() {
   }
 }
 
-function interactionEnv(publicKeyHex: string): WorkerEnv {
+function interactionEnv(publicKeyHex: string): ServerEnv {
   return {
     APP_ORIGIN: SITE,
     DISCORD_CLIENT_ID: APP_ID,
     DISCORD_PUBLIC_KEY: publicKeyHex,
-    ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
+    db: createTestDatabase(),
+    serveSite: serveTestSite,
   }
 }
 
 async function postInteraction(
-  env: WorkerEnv,
+  env: ServerEnv,
   body: string,
   signature?: { signatureHex: string; timestamp: string },
 ) {
-  const app = createWorkerApp()
+  const app = createTestApi()
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (signature) {
     headers['X-Signature-Ed25519'] = signature.signatureHex

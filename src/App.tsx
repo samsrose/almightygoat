@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { handleActorEvent, type EventScreens, type FeedbackPrompt } from './app/actor-events'
+import { useAutosave } from './app/use-autosave'
+import { useGameControls } from './app/use-game-controls'
+import { useGameLoop } from './app/use-game-loop'
 import { audio } from './assets/audio'
-import { GameEngine, type InputState } from './game/engine'
-import { getItemDef } from './game/items'
-import { countItem } from './game/recipes'
-import { GameRenderer } from './game/renderer'
-import type { FurnitureEntity, GameMode, StationType } from './game/types'
-import { isPrivateSlot, restoreWorld, slotFor, type WorldSave } from './game/save'
-import { MultiplayerClient, type ConnectionStatus } from './net/multiplayer'
-import { progress } from './net/progress'
 import { discordClientId } from './config'
+import { GameRenderer } from './game/renderer'
+import { isPrivateSlot, restoreWorld, slotFor, type WorldSave } from './game/save'
+import type { GameMode, StationType } from './game/types'
+import { progress } from './net/progress'
+import type { SharedMode } from './net/room-protocol'
 import {
   connectDiscord,
   discordRoomCode,
@@ -17,125 +18,26 @@ import {
   type DiscordIdentity,
 } from './sdk/discord'
 import { gameSdk, type BridgeInitState } from './sdk/freebuff-game-sdk'
+import type { ConnectionStatus, GameSession } from './session/game-session'
+import { LocalSession } from './session/local-session'
+import { RoomSession } from './session/room-session'
 import { FeedbackModal } from './ui/FeedbackModal'
 import { Hud, type ActivePanel } from './ui/Hud'
 import { GamePanels } from './ui/Panels'
 import { TitleOverlay } from './ui/TitleOverlay'
-import {
-  EMPTY_PRESSED,
-  getActiveTutorialStep,
-  HelpModal,
-  TutorialCard,
-  type PressedInputs,
-} from './ui/TutorialOverlay'
+import { getActiveTutorialStep, HelpModal, TutorialCard } from './ui/TutorialOverlay'
 
 const TUTORIAL_STORAGE_KEY = 'minicraft_skyward_tutorial_v3'
 
-interface FeedbackPromptState {
-  title: string
-  subtitle: string
-  context: string
-}
-
-function computeHudSignature(engine: GameEngine, tutorialOpen: boolean): string {
-  const p = engine.player
-  const q = engine.quests.find((c) => !c.completed)
-  const boss = engine.bosses.find((b) => !b.defeated && b.plane === p.plane)
-  const night = engine.dayTime01 >= 0.62 && engine.dayTime01 <= 0.92 ? 1 : 0
-  const tut = tutorialOpen
-    ? [
-        countItem(p.inventory, 'wood'),
-        countItem(p.inventory, 'wood_floor_item'),
-        countItem(p.inventory, 'stone'),
-        countItem(p.inventory, 'rock_pickaxe'),
-        countItem(p.inventory, 'coal'),
-        countItem(p.inventory, 'iron_ore'),
-        countItem(p.inventory, 'iron_bar'),
-        countItem(p.inventory, 'ladder_item'),
-        engine.telemetry.tilesPlaced,
-        engine.telemetry.itemsCrafted,
-        engine.telemetry.laddersBuilt,
-        engine.telemetry.highestPlaneReached,
-      ].join(':')
-    : ''
-  let invHash = ''
-  const hotSlots = Math.min(9, p.inventory.length)
-  for (let i = 0; i < hotSlots; i++) {
-    const it = p.inventory[i]
-    invHash += `${it.id}:${it.count}:${it.durability ?? ''}|`
-  }
-  return [
-    p.hp,
-    p.maxHp,
-    Math.round(p.stamina * 10),
-    Math.floor(p.hunger),
-    p.swimming ? 1 : 0,
-    p.score,
-    p.plane,
-    p.hotbarIndex,
-    p.armor ?? '',
-    p.carryingFurniture?.type ?? '',
-    Math.floor(p.x / 16),
-    Math.floor(p.y / 16),
-    engine.world.revision,
-    engine.chat.length,
-    engine.remotePeers.size,
-    night,
-    q ? `${q.id}:${q.progress}` : 'done',
-    boss ? `${boss.id}:${boss.hp}:${boss.phase}` : '',
-    engine.mode === 'score_rush' ? Math.floor(engine.scoreRushRemainingSec) : 0,
-    invHash,
-    tut,
-  ].join('|')
-}
-
-/** Changes whenever something a save would capture changes (debounces autosave). */
-function computeSaveSignature(engine: GameEngine): string {
-  const p = engine.player
-  let inv = 0
-  for (let i = 0; i < p.inventory.length; i++) {
-    const it = p.inventory[i]
-    inv = (inv * 31 + it.count * 7 + (it.durability ?? 0) + it.id.length * 13 + i) | 0
-  }
-  return [
-    engine.world.revision,
-    engine.world.furniture.length,
-    p.plane,
-    Math.floor(p.x / 32),
-    Math.floor(p.y / 32),
-    p.score,
-    p.armor ?? '',
-    p.hotbarIndex,
-    inv,
-    p.inventory.length,
-    engine.quests.reduce((n, q) => n + q.progress + (q.completed ? 100 : 0), 0),
-    engine.bosses.filter((b) => b.defeated).length,
-    engine.day,
-    engine.telemetry.tilesPlaced,
-    engine.telemetry.itemsCrafted,
-    engine.telemetry.highestPlaneReached,
-  ].join('|')
-}
+/** The server records a player's bests just after they leave; read them once it has. */
+const REFRESH_AFTER_ROOM_MS = 500
 
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rendererRef = useRef<GameRenderer>(new GameRenderer())
-  const engineRef = useRef<GameEngine | null>(null)
-  const mpRef = useRef<MultiplayerClient | null>(null)
-  const inputRef = useRef<InputState>({
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-    sprint: false,
-    action: false,
-    interact: false,
-  })
-  const interactOnceRef = useRef(false)
-  const actionOnceRef = useRef(false)
-  const mouseHeldRef = useRef(false)
-  const mousePosRef = useRef<{ x: number; y: number } | null>(null)
-  const mouseActiveRef = useRef(false)
+  const sessionRef = useRef<GameSession | null>(null)
+  /** A new guest name still on its way to the server, which reads names from the session. */
+  const renamingRef = useRef<Promise<void> | null>(null)
 
   const [sdkState, setSdkState] = useState<BridgeInitState>(() => gameSdk.getState())
   const [discordUser, setDiscordUser] = useState<DiscordIdentity | null>(null)
@@ -147,31 +49,29 @@ export function App() {
   const [started, setStarted] = useState(false)
   const [panel, setPanel] = useState<ActivePanel>(null)
   const [station, setStation] = useState<StationType>('hand')
-  const [activeChest, setActiveChest] = useState<FurnitureEntity | null>(null)
+  const [activeChestId, setActiveChestId] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const [tickVersion, setTickVersion] = useState(0)
   const [roomLabel, setRoomLabel] = useState('tutorial-island')
-  const [isMultiplayer, setIsMultiplayer] = useState(false)
   const [connStatus, setConnStatus] = useState<ConnectionStatus>('offline')
   const [muted, setMuted] = useState(() => progress.profile.settings.muted)
   const [musicOn, setMusicOn] = useState(() => progress.profile.settings.music)
   const [, setProfileVersion] = useState(progress.version)
   const [loadingWorld, setLoadingWorld] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState<FeedbackPromptState | null>(null)
+  const [feedback, setFeedback] = useState<FeedbackPrompt | null>(null)
   const [isTouch, setIsTouch] = useState(false)
   const [tutorialVisible, setTutorialVisible] = useState<boolean>(true)
-  const [pressedKeys, setPressedKeys] = useState<PressedInputs>(EMPTY_PRESSED)
   // Forest (dark) by default, Meadow (light) on toggle; saved with the player's settings.
   const [theme, setTheme] = useState<'dark' | 'light'>(() => progress.profile.settings.theme)
 
   const startedRef = useRef(started)
-  const panelRef = useRef(panel)
+  const panelOpenRef = useRef(false)
   const tutorialVisibleRef = useRef(tutorialVisible)
   useEffect(() => {
     startedRef.current = started
   }, [started])
   useEffect(() => {
-    panelRef.current = panel
+    panelOpenRef.current = panel !== null
   }, [panel])
   useEffect(() => {
     tutorialVisibleRef.current = tutorialVisible
@@ -202,9 +102,8 @@ export function App() {
     return unsub
   }, [])
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg)
-  }, [])
+  const showToast = useCallback((msg: string) => setToast(msg), [])
+  const refreshHud = useCallback(() => setTickVersion((v) => v + 1), [])
 
   useEffect(() => {
     if (!toast) return
@@ -223,13 +122,7 @@ export function App() {
     const sessionToken = takeDiscordSessionToken()
     const unsub = gameSdk.subscribe(setSdkState)
     void gameSdk.init().then(async (st) => {
-      if (engineRef.current) {
-        engineRef.current.setIdentity(
-          st.player.userId,
-          st.player.handle,
-          st.player.displayName,
-        )
-      }
+      sessionRef.current?.setIdentity(st.player.userId, st.player.handle, st.player.displayName)
       if (st.params.room) {
         gameSdk.track('invite_joined', { room: st.params.room })
       }
@@ -238,7 +131,7 @@ export function App() {
         const ok = await gameSdk.adoptSessionToken(sessionToken)
         const next = gameSdk.getState()
         if (ok) {
-          engineRef.current?.setIdentity(next.player.userId, next.player.handle, next.player.displayName)
+          sessionRef.current?.setIdentity(next.player.userId, next.player.handle, next.player.displayName)
           showToast(`Signed in as ${next.player.displayName}`)
         } else {
           showToast('Discord sign-in failed. Try again.')
@@ -259,7 +152,7 @@ export function App() {
       }
       setDiscordUser(du)
       const st = gameSdk.getState()
-      engineRef.current?.setIdentity(st.player.userId, st.player.handle, st.player.displayName)
+      sessionRef.current?.setIdentity(st.player.userId, st.player.handle, st.player.displayName)
       setDiscordStatus('ready')
     })
     return () => {
@@ -269,415 +162,130 @@ export function App() {
 
   // Keep the running world's player in step with the identity (e.g. a late Discord or Freebuff sign-in).
   useEffect(() => {
-    if (!sdkState.ready || !engineRef.current) return
-    engineRef.current.setIdentity(
-      sdkState.player.userId,
-      sdkState.player.handle,
-      sdkState.player.displayName,
-    )
+    if (!sdkState.ready) return
+    const { userId, handle, displayName } = sdkState.player
+    sessionRef.current?.setIdentity(userId, handle, displayName)
   }, [sdkState.ready, sdkState.player.userId, sdkState.player.handle, sdkState.player.displayName])
 
   const openCraftingPanel = useCallback((st: StationType) => {
-    if (engineRef.current) {
-      engineRef.current.telemetry.openedCraft = true
-    }
+    sessionRef.current?.noteCraftOpened()
     setStation(st)
     setPanel('craft')
   }, [])
 
-  const bootEngine = useCallback(
-    (opts: {
-      worldId: string
-      mode: GameMode
-      includeBots: boolean
-      liveConnect: boolean
-      save?: WorldSave | null
-    }) => {
-      mpRef.current?.stop()
-      const st = gameSdk.getState()
-      // A private world regrows from its saved seed, so its saved edits line up.
-      const savedSeed = opts.save && isPrivateSlot(opts.save.slot) ? opts.save.seed : null
-      const eng = new GameEngine({
-        worldId: opts.worldId,
-        seed: savedSeed ?? st.params.seed ?? opts.worldId,
-        mode: opts.mode,
-        playerId: st.player.userId,
-        handle: st.player.handle,
-        displayName: st.player.displayName,
-        includeBots: opts.includeBots,
-        callbacks: {
-          onTileDiff: (diff) => mpRef.current?.queueTileDiff(diff),
-          onChatSent: (msg) => mpRef.current?.broadcastChat(msg),
-          onOpenStation: (s) => openCraftingPanel(s),
-          onOpenChest: (chest) => {
-            setActiveChest(chest)
-            setPanel('chest')
-          },
-          onOpenTrader: () => setPanel('trader'),
-          onToast: showToast,
-          onQuestCompleted: (ch) => {
-            showToast(`Completed ${ch.title}`)
-            gameSdk.reportProgress({
-              chapter: ch.id,
-              completed: true,
-              xpDelta: ch.rewardScore,
-            })
-            progress.saveWorld(eng, { remote: 'now' })
-            progress.recordEngine(eng)
-            setFeedback({
-              title: `Chapter ${ch.index} cleared`,
-              subtitle: ch.title,
-              context: `chapter:${ch.id}`,
-            })
-          },
-          onBossDefeated: (boss) => {
-            showToast(`Defeated ${boss.name}`)
-            gameSdk.reportProgress({
-              level: `boss:${boss.kind}`,
-              completed: true,
-              xpDelta: 500,
-              prizeId: `slayer_${boss.kind}`,
-              prizeLabel: `${boss.name} Slayer`,
-            })
-            progress.saveWorld(eng, { remote: 'now' })
-            progress.recordEngine(eng)
-            setFeedback({
-              title: `${boss.name} defeated`,
-              subtitle: 'How was that boss fight?',
-              context: `boss:${boss.kind}`,
-            })
-          },
-          onScoreRushFinished: (score) => {
-            showToast(`Score rush finished with ${score} points`)
-            progress.recordRushScore(score)
-            progress.recordEngine(eng)
-            setFeedback({
-              title: 'Score rush complete',
-              subtitle: `Final score ${score}`,
-              context: 'mode:score_rush',
-            })
-          },
-        },
-      })
-      if (opts.save && !restoreWorld(eng, opts.save)) {
-        showToast('Could not load your saved world, starting fresh')
-      }
-      engineRef.current = eng
-      setRoomLabel(opts.worldId)
-      setTickVersion((v) => v + 1)
-
-      if (opts.liveConnect) {
-        const mp = new MultiplayerClient(eng, gameSdk, opts.worldId)
-        mp.onStatusChange = (status) => setConnStatus(status)
-        mpRef.current = mp
-        void mp.start()
-      }
-    },
+  const screens = useMemo<EventScreens>(
+    () => ({
+      toast: showToast,
+      openStation: openCraftingPanel,
+      openChest: (chestId) => {
+        setActiveChestId(chestId)
+        setPanel('chest')
+      },
+      openTrader: () => setPanel('trader'),
+      askFeedback: setFeedback,
+    }),
     [showToast, openCraftingPanel],
   )
 
-  useEffect(() => {
-    if (!engineRef.current) {
-      bootEngine({
-        worldId: 'tutorial-island',
-        mode: 'tutorial',
-        includeBots: false,
-        liveConnect: false,
-      })
-    }
-    return () => {
-      mpRef.current?.stop()
-    }
-  }, [bootEngine])
+  /** Shows another world, closing the one before it. */
+  const showSession = useCallback(
+    (session: GameSession, label: string) => {
+      const previous = sessionRef.current
+      if (previous !== session) previous?.stop()
+      sessionRef.current = session
+      setRoomLabel(label)
+      refreshHud()
+    },
+    [refreshHud],
+  )
 
-  useEffect(() => {
-    const clearHeldInputs = () => {
-      inputRef.current.up = false
-      inputRef.current.down = false
-      inputRef.current.left = false
-      inputRef.current.right = false
-      inputRef.current.sprint = false
-      inputRef.current.action = false
-      mouseHeldRef.current = false
-      setPressedKeys(EMPTY_PRESSED)
-    }
-
-    const setKeyVisual = (key: keyof PressedInputs, down: boolean) => {
-      setPressedKeys((prev) => (prev[key] === down ? prev : { ...prev, [key]: down }))
-    }
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!startedRef.current) return
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return
-
-      if (e.code === 'KeyW' || e.code === 'ArrowUp') setKeyVisual('w', true)
-      if (e.code === 'KeyS' || e.code === 'ArrowDown') setKeyVisual('s', true)
-      if (e.code === 'KeyA' || e.code === 'ArrowLeft') setKeyVisual('a', true)
-      if (e.code === 'KeyD' || e.code === 'ArrowRight') setKeyVisual('d', true)
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') setKeyVisual('shift', true)
-      if (e.code === 'Space' || e.code === 'KeyJ') setKeyVisual('space', true)
-      if (e.code === 'KeyE' || e.code === 'KeyX') setKeyVisual('e', true)
-      if (e.code === 'KeyC' || e.code === 'KeyZ') setKeyVisual('c', true)
-
-      if (e.code === 'Escape') {
-        setPanel(null)
-        return
-      }
-      if (e.key === '?' || e.code === 'F1') {
-        e.preventDefault()
-        setPanel((p) => (p === 'help' ? null : 'help'))
-        return
-      }
-      if (e.code === 'KeyI' || e.code === 'Tab') {
-        e.preventDefault()
-        setPanel((p) => (p === 'bag' ? null : 'bag'))
-        return
-      }
-      if (e.code === 'KeyC' || e.code === 'KeyZ') {
-        e.preventDefault()
-        if (panelRef.current === 'craft') {
-          setPanel(null)
-        } else {
-          openCraftingPanel('hand')
-        }
-        return
-      }
-      if (e.code === 'KeyQ') {
-        setPanel((p) => (p === 'quests' ? null : 'quests'))
-        return
-      }
-      if (e.key >= '1' && e.key <= '9' && engineRef.current) {
-        engineRef.current.player.hotbarIndex = Number(e.key) - 1
-        setTickVersion((v) => v + 1)
-        return
-      }
-
-      if (panelRef.current) return
-      if (
-        e.code === 'KeyW' ||
-        e.code === 'ArrowUp' ||
-        e.code === 'KeyS' ||
-        e.code === 'ArrowDown' ||
-        e.code === 'KeyA' ||
-        e.code === 'ArrowLeft' ||
-        e.code === 'KeyD' ||
-        e.code === 'ArrowRight'
-      ) {
-        if (!mouseHeldRef.current) mouseActiveRef.current = false
-      }
-      if (e.code === 'KeyW' || e.code === 'ArrowUp') inputRef.current.up = true
-      if (e.code === 'KeyS' || e.code === 'ArrowDown') inputRef.current.down = true
-      if (e.code === 'KeyA' || e.code === 'ArrowLeft') inputRef.current.left = true
-      if (e.code === 'KeyD' || e.code === 'ArrowRight') inputRef.current.right = true
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') inputRef.current.sprint = true
-      if (e.code === 'Space' || e.code === 'KeyJ') {
-        e.preventDefault()
-        inputRef.current.action = true
-        actionOnceRef.current = true
-      }
-      if (e.code === 'KeyE' || e.code === 'KeyX') {
-        interactOnceRef.current = true
-      }
-    }
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'KeyW' || e.code === 'ArrowUp') {
-        inputRef.current.up = false
-        setKeyVisual('w', false)
-      }
-      if (e.code === 'KeyS' || e.code === 'ArrowDown') {
-        inputRef.current.down = false
-        setKeyVisual('s', false)
-      }
-      if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
-        inputRef.current.left = false
-        setKeyVisual('a', false)
-      }
-      if (e.code === 'KeyD' || e.code === 'ArrowRight') {
-        inputRef.current.right = false
-        setKeyVisual('d', false)
-      }
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-        inputRef.current.sprint = false
-        setKeyVisual('shift', false)
-      }
-      if (e.code === 'Space' || e.code === 'KeyJ') {
-        inputRef.current.action = false
-        setKeyVisual('space', false)
-      }
-      if (e.code === 'KeyE' || e.code === 'KeyX') setKeyVisual('e', false)
-      if (e.code === 'KeyC' || e.code === 'KeyZ') setKeyVisual('c', false)
-    }
-
-    const onPointerUp = () => {
-      mouseHeldRef.current = false
-      setPressedKeys((prev) =>
-        prev.lmb || prev.rmb ? { ...prev, lmb: false, rmb: false } : prev,
+  const bootLocal = useCallback(
+    (mode: GameMode, worldId: string, save: WorldSave | null) => {
+      const { player, params } = gameSdk.getState()
+      // A private world regrows from its saved seed, so its saved edits line up.
+      const savedSeed = save && isPrivateSlot(save.slot) ? save.seed : null
+      const session: LocalSession = new LocalSession(
+        {
+          worldId,
+          seed: savedSeed ?? params.seed ?? worldId,
+          mode,
+          playerId: player.userId,
+          handle: player.handle,
+          displayName: player.displayName,
+        },
+        { onEvent: (event) => handleActorEvent(session, event, screens) },
       )
-    }
-
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('pointerup', onPointerUp)
-    window.addEventListener('blur', clearHeldInputs)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-      window.removeEventListener('pointerup', onPointerUp)
-      window.removeEventListener('blur', clearHeldInputs)
-    }
-  }, [openCraftingPanel])
-
-  // Autosave: a local save a moment after anything worth keeping changes, an upload at most
-  // every 20 s, and a final save when the page is hidden or closed.
-  useEffect(() => {
-    let lastSig = ''
-    let lastEngine: GameEngine | null = null
-    const tick = () => {
-      const eng = engineRef.current
-      if (!eng || !startedRef.current) return
-      if (eng.mode === 'tutorial' && getActiveTutorialStep(eng).allDone) progress.markTutorialDone()
-      const sig = computeSaveSignature(eng)
-      if (sig !== lastSig || eng !== lastEngine) {
-        lastSig = sig
-        lastEngine = eng
-        progress.saveWorld(eng, { remote: 'due' })
-        progress.recordEngine(eng)
-      } else {
-        progress.syncIfDue(eng)
+      if (save && !restoreWorld(session.engine, save)) {
+        showToast('Could not load your saved world, starting fresh')
       }
-    }
-    const onHide = () => {
-      const eng = engineRef.current
-      if (eng && startedRef.current) progress.saveWorld(eng, { remote: 'unload' })
-    }
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') onHide()
-    }
-    const timer = setInterval(tick, 2500)
-    window.addEventListener('pagehide', onHide)
-    document.addEventListener('visibilitychange', onVisibility)
+      showSession(session, worldId)
+      setConnStatus('offline')
+      return session
+    },
+    [screens, showSession, showToast],
+  )
+
+  useEffect(() => {
+    if (!sessionRef.current) bootLocal('tutorial', 'tutorial-island', null)
     return () => {
-      clearInterval(timer)
-      window.removeEventListener('pagehide', onHide)
-      document.removeEventListener('visibilitychange', onVisibility)
+      sessionRef.current?.stop()
+      sessionRef.current = null
+    }
+  }, [bootLocal])
+
+  const togglePanel = useCallback(
+    (next: Exclude<ActivePanel, null>) => {
+      if (next === 'craft' && panel !== 'craft') openCraftingPanel('hand')
+      else setPanel((current) => (current === next ? null : next))
+    },
+    [panel, openCraftingPanel],
+  )
+
+  const selectHotbar = useCallback(
+    (index: number) => {
+      sessionRef.current?.selectHotbar(index)
+      refreshHud()
+    },
+    [refreshHud],
+  )
+
+  const controls = useGameControls(startedRef, panelOpenRef, {
+    onClosePanel: () => setPanel(null),
+    onTogglePanel: togglePanel,
+    onSelectHotbar: selectHotbar,
+  })
+  useGameLoop(
+    {
+      session: sessionRef,
+      canvas: canvasRef,
+      renderer: rendererRef,
+      started: startedRef,
+      panelOpen: panelOpenRef,
+      tutorialVisible: tutorialVisibleRef,
+    },
+    controls,
+    refreshHud,
+  )
+  useAutosave(sessionRef, startedRef)
+
+  /** Saves the world being left, wherever that has to happen. */
+  const leaveCurrentWorld = useCallback(() => {
+    const session = sessionRef.current
+    if (!session || !startedRef.current) return
+    if (session.shared) {
+      session.stop()
+      setTimeout(() => void progress.refresh(), REFRESH_AFTER_ROOM_MS)
+    } else {
+      progress.saveWorld(session.engine, { remote: 'now' })
     }
   }, [])
 
-  // Lock-step 1-step-per-vsync loop (ZERO 60Hz accumulator beat stutter!) + dirty-only HUD sync!
-  useEffect(() => {
-    let rafId = 0
-    let lastTs = performance.now()
-    let hudCheckTimer = 0
-    let lastHudSig = ''
-    let telemetryTimer = 0
-
-    const frame = (now: number) => {
-      const rawDt = (now - lastTs) / 1000
-      lastTs = now
-      const dt = Math.min(0.033, Math.max(0.002, rawDt))
-      hudCheckTimer += dt
-      telemetryTimer += dt
-
-      const engine = engineRef.current
-      const canvas = canvasRef.current
-      if (engine) {
-        const isPlaying = startedRef.current && !panelRef.current
-        const hoverTile =
-          isPlaying && canvas && mouseActiveRef.current && mousePosRef.current
-            ? rendererRef.current.screenToTile(
-                mousePosRef.current.x,
-                mousePosRef.current.y,
-                canvas,
-              )
-            : null
-
-        const targetTile = hoverTile ? engine.getPlayerTargetTile(hoverTile) : null
-        const stepInput: InputState = isPlaying
-          ? {
-              ...inputRef.current,
-              action: inputRef.current.action || actionOnceRef.current || mouseHeldRef.current,
-              interact: inputRef.current.interact || interactOnceRef.current,
-              targetTile,
-            }
-          : {
-              up: false,
-              down: false,
-              left: false,
-              right: false,
-              sprint: false,
-              action: false,
-              interact: false,
-              targetTile: null,
-            }
-        actionOnceRef.current = false
-        interactOnceRef.current = false
-
-        // Always advance in exact lockstep with monitor vsync (60Hz / 120Hz / 144Hz)!
-        if (dt > 0.024) {
-          const half = dt * 0.5
-          engine.step(half, stepInput)
-          engine.step(half, {
-            ...stepInput,
-            action: isPlaying && (inputRef.current.action || mouseHeldRef.current),
-            interact: false,
-          })
-        } else {
-          engine.step(dt, stepInput)
-        }
-
-        if (canvas) {
-          if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
-            canvas.width = window.innerWidth
-            canvas.height = window.innerHeight
-          }
-          let tutorialBeacon: { tx: number; ty: number; label: string } | null = null
-          if (isPlaying && engine.mode === 'tutorial' && tutorialVisibleRef.current) {
-            const tut = getActiveTutorialStep(engine)
-            if (tut.step) {
-              tutorialBeacon = engine.getTutorialBeacon(tut.step.id)
-            }
-          }
-          rendererRef.current.render(canvas, engine, {
-            showCursor: isPlaying,
-            hoverTile,
-            tutorialBeacon,
-          })
-        }
-
-        // Only re-render React HUD when a displayed value actually changed (zero wasted work!)
-        if (hudCheckTimer >= 0.1) {
-          hudCheckTimer = 0
-          const sig = computeHudSignature(engine, tutorialVisibleRef.current)
-          if (sig !== lastHudSig) {
-            lastHudSig = sig
-            setTickVersion((v) => (v + 1) % 1_000_000)
-          }
-        }
-      }
-
-      if (startedRef.current && telemetryTimer >= 30 && engine) {
-        telemetryTimer = 0
-        gameSdk.track('human_style', {
-          deepestPlane: engine.telemetry.deepestPlaneReached,
-          highestPlane: engine.telemetry.highestPlaneReached,
-          laddersBuilt: engine.telemetry.laddersBuilt,
-          tilesMined: engine.telemetry.tilesMined,
-          itemsCrafted: engine.telemetry.itemsCrafted,
-          score: engine.player.score,
-        })
-        void gameSdk.flushTelemetry(
-          engine.getBotKPIs() as unknown as Record<string, unknown>[],
-        )
-      }
-
-      rafId = requestAnimationFrame(frame)
-    }
-
-    rafId = requestAnimationFrame(frame)
-    return () => cancelAnimationFrame(rafId)
-  }, [])
+  const returnToMenu = useCallback(() => {
+    leaveCurrentWorld()
+    setPanel(null)
+    setFeedback(null)
+    setStarted(false)
+  }, [leaveCurrentWorld])
 
   /** Loads the player's save for a world (local or server, whichever is newer), then boots it. */
   const loadSaveFor = async (mode: GameMode, worldId: string): Promise<WorldSave | null> => {
@@ -691,76 +299,73 @@ export function App() {
     }
   }
 
-  const startTutorial = async () => {
-    audio.unlock()
-    if (loadingWorld) return
-    let save = await loadSaveFor('tutorial', 'tutorial-island')
-    setIsMultiplayer(false)
-    setConnStatus('offline')
+  const beginPlaying = (session: GameSession, showTutorial: boolean) => {
+    const { worldId, mode } = session.engine
     setPanel(null)
-    bootEngine({
-      worldId: 'tutorial-island',
-      mode: 'tutorial',
-      includeBots: false,
-      liveConnect: false,
-      save,
-    })
-    // A finished tutorial starts over; an unfinished one carries on where it stopped.
-    if (save && engineRef.current && getActiveTutorialStep(engineRef.current).allDone) {
-      save = null
-      void progress.deleteWorld('tutorial.solo')
-      bootEngine({ worldId: 'tutorial-island', mode: 'tutorial', includeBots: false, liveConnect: false })
-    }
-    setTutorialVisible(true)
-    setStarted(true)
-    gameSdk.syncParams({ mode: 'tutorial' })
-    gameSdk.track('session_start', { worldId: 'tutorial-island', mode: 'tutorial', includeBots: false })
-  }
-
-  const startSoloWorld = async (mode: Exclude<GameMode, 'tutorial'>) => {
-    audio.unlock()
-    if (loadingWorld) return
-    // Leaving the tutorial for the open world: keep the tutorial's last state first.
-    const current = engineRef.current
-    if (startedRef.current && current) progress.saveWorld(current, { remote: 'now' })
-    const worldId = `solo-${mode}`
-    const save = await loadSaveFor(mode, worldId)
-    setIsMultiplayer(false)
-    setConnStatus('offline')
-    setPanel(null)
-    bootEngine({
-      worldId,
-      mode,
-      includeBots: false,
-      liveConnect: false,
-      save,
-    })
-    setTutorialVisible(false)
-    setStarted(true)
-    gameSdk.syncParams({ mode })
-    gameSdk.track('session_start', { worldId, mode, includeBots: false })
-  }
-
-  const startMultiplayerSession = async (
-    worldId: string,
-    mode: Exclude<GameMode, 'tutorial'>,
-    includeBots: boolean,
-  ) => {
-    audio.unlock()
-    if (loadingWorld) return
-    const save = await loadSaveFor(mode, worldId)
-    setIsMultiplayer(true)
-    setPanel(null)
-    bootEngine({ worldId, mode, includeBots, liveConnect: true, save })
-    setTutorialVisible(false)
+    setTutorialVisible(showTutorial)
     setStarted(true)
     gameSdk.syncParams({
       world: worldId.startsWith('world-') ? worldId : undefined,
       room: worldId.startsWith('room-') ? worldId.slice(5) : undefined,
       mode,
     })
-    gameSdk.track('session_start', { worldId, mode, includeBots })
+    gameSdk.track('session_start', { worldId, mode, includeBots: false })
   }
+
+  const startTutorial = async () => {
+    audio.unlock()
+    if (loadingWorld) return
+    leaveCurrentWorld()
+    const save = await loadSaveFor('tutorial', 'tutorial-island')
+    let session = bootLocal('tutorial', 'tutorial-island', save)
+    // A finished tutorial starts over; an unfinished one carries on where it stopped.
+    if (save && getActiveTutorialStep(session.engine).allDone) {
+      void progress.deleteWorld('tutorial.solo')
+      session = bootLocal('tutorial', 'tutorial-island', null)
+    }
+    beginPlaying(session, true)
+  }
+
+  const startSoloWorld = async (mode: SharedMode) => {
+    audio.unlock()
+    if (loadingWorld) return
+    leaveCurrentWorld()
+    const worldId = `solo-${mode}`
+    const save = await loadSaveFor(mode, worldId)
+    beginPlaying(bootLocal(mode, worldId, save), false)
+  }
+
+  const startSharedWorld = async (worldId: string, mode: SharedMode) => {
+    audio.unlock()
+    if (loadingWorld) return
+    setLoadingWorld(`${mode}.${worldId}`)
+    await gameSdk.init()
+    await renamingRef.current
+    const session: RoomSession = new RoomSession(
+      { worldId, mode, getToken: () => gameSdk.getState().player.token ?? undefined },
+      {
+        onEvent: (event) => handleActorEvent(session, event, screens),
+        onStatus: setConnStatus,
+        onRefused: (message) => {
+          showToast(message)
+          returnToMenu()
+        },
+      },
+    )
+    try {
+      await session.join()
+      showSession(session, worldId)
+      beginPlaying(session, false)
+    } catch (error) {
+      session.stop()
+      showToast(error instanceof Error && error.message ? error.message : 'Could not reach the world.')
+    } finally {
+      setLoadingWorld(null)
+    }
+  }
+
+  const session = sessionRef.current
+  const engine = session?.engine ?? null
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark'
@@ -768,51 +373,20 @@ export function App() {
     progress.setSettings({ theme: next })
   }
 
-  const handleReturnToMenu = () => {
-    if (engineRef.current) progress.saveWorld(engineRef.current, { remote: 'now' })
-    mpRef.current?.stop()
-    setConnStatus('offline')
-    setPanel(null)
-    setStarted(false)
-  }
-
-  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const prev = mousePosRef.current
-    if (!prev || Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 2) {
-      mousePosRef.current = { x: e.clientX, y: e.clientY }
-      mouseActiveRef.current = true
-    }
-  }
-
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!started || panel || !engineRef.current || !canvasRef.current) return
+    const session = sessionRef.current
+    if (!started || panel || !session || !canvasRef.current) return
     audio.unlock()
-    mousePosRef.current = { x: e.clientX, y: e.clientY }
-    mouseActiveRef.current = true
-    const { tx, ty } = rendererRef.current.screenToTile(
-      e.clientX,
-      e.clientY,
-      canvasRef.current,
-    )
     const button = e.button === 2 ? 'right' : 'left'
-    setPressedKeys((prev) => ({
-      ...prev,
-      lmb: button === 'left' ? true : prev.lmb,
-      rmb: button === 'right' ? true : prev.rmb,
-    }))
-    engineRef.current.handleWorldClick(tx, ty, button)
-    if (button === 'left') {
-      mouseHeldRef.current = true
-    }
-    setTickVersion((v) => v + 1)
+    controls.pressPointer(e.clientX, e.clientY, button)
+    const { tx, ty } = rendererRef.current.screenToTile(e.clientX, e.clientY, canvasRef.current)
+    session.click(tx, ty, button)
+    refreshHud()
   }
 
   const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!started || panel || !engineRef.current) return
-    const dir = e.deltaY > 0 ? 1 : -1
-    const next = (engineRef.current.player.hotbarIndex + dir + 9) % 9
-    engineRef.current.player.hotbarIndex = next
-    setTickVersion((v) => v + 1)
+    if (!started || panel || !engine) return
+    selectHotbar((engine.player.hotbarIndex + (e.deltaY > 0 ? 1 : -1) + 9) % 9)
   }
 
   const handleDismissTutorial = () => {
@@ -825,31 +399,21 @@ export function App() {
   }
 
   const handleEquipItemId = (itemId: string) => {
-    const eng = engineRef.current
-    if (!eng) return
-    const idx = eng.player.inventory.findIndex((it) => it.id === itemId)
-    if (idx < 0) return
-    if (idx < 9) {
-      eng.player.hotbarIndex = idx
-    } else {
-      const target = eng.player.hotbarIndex
-      const tmp = eng.player.inventory[target]
-      eng.player.inventory[target] = eng.player.inventory[idx]
-      eng.player.inventory[idx] = tmp
-    }
-    setTickVersion((v) => v + 1)
+    const index = engine?.player.inventory.findIndex((it) => it.id === itemId) ?? -1
+    if (index < 0) return
+    session?.equipSlot(index)
+    refreshHud()
   }
 
   const handleCopyInvite = async () => {
     const res = await gameSdk.copyInviteLink({
       world: roomLabel.startsWith('world-') ? roomLabel : undefined,
       room: roomLabel.startsWith('room-') ? roomLabel.slice(5) : undefined,
-      mode: engineRef.current?.mode ?? 'survival',
+      mode: engine?.mode ?? 'survival',
     })
     showToast(res.ok ? 'Invite link copied' : res.url)
   }
 
-  const engine = engineRef.current
   let objectiveAngleRad: number | null = null
   let objectiveLabel: string | null = null
   if (started && engine && engine.mode === 'tutorial' && tutorialVisible && !panel) {
@@ -881,7 +445,7 @@ export function App() {
     <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
       <canvas
         ref={canvasRef}
-        onPointerMove={handleCanvasPointerMove}
+        onPointerMove={(e) => controls.movePointer(e.clientX, e.clientY)}
         onPointerDown={handleCanvasPointerDown}
         onWheel={handleCanvasWheel}
         onContextMenu={(e) => e.preventDefault()}
@@ -890,7 +454,7 @@ export function App() {
           width: '100%',
           height: '100%',
           touchAction: 'none',
-          cursor: started && !panel ? 'default' : 'default',
+          cursor: 'default',
         }}
       />
 
@@ -925,18 +489,17 @@ export function App() {
           autoFullscreen={sdkState.autoFullscreenRequested}
           theme={theme}
           onToggleTheme={toggleTheme}
-          onPlayPublic={(mode, bots) => startMultiplayerSession('world-main', mode, bots)}
-          onPlayPrivate={(code, mode, bots) =>
-            startMultiplayerSession(`room-${code}`, mode, bots)
-          }
+          onPlayPublic={(mode) => void startSharedWorld('world-main', mode)}
+          onPlayPrivate={(code, mode) => void startSharedWorld(`room-${code}`, mode)}
           onChangeName={(name) => {
-            if (!titleNameFromDiscord) void gameSdk.setDisplayName(name)
+            if (titleNameFromDiscord || name.trim() === gameSdk.getState().player.displayName) return
+            renamingRef.current = gameSdk.setDisplayName(name)
           }}
           onRequestFullscreen={() => gameSdk.requestFullscreen('inline')}
         />
       )}
 
-      {started && engine && (
+      {started && session && engine && (
         <Hud
           engine={engine}
           renderer={rendererRef.current}
@@ -944,25 +507,18 @@ export function App() {
           activePanel={panel}
           roomLabel={roomLabel}
           connectionStatus={connStatus}
-          isMultiplayer={isMultiplayer}
+          isMultiplayer={session.shared}
           muted={muted}
           musicOn={musicOn}
           theme={theme}
           isTouch={isTouch}
-          onOpenPanel={(p) => {
-            if (p === 'craft') {
-              if (panel === 'craft') setPanel(null)
-              else openCraftingPanel('hand')
-              return
-            }
-            setPanel((cur) => (cur === p ? null : p))
+          onOpenPanel={(next) => {
+            if (next) togglePanel(next)
+            else setPanel(null)
           }}
-          onSelectHotbar={(idx) => {
-            engine.player.hotbarIndex = idx
-            setTickVersion((v) => v + 1)
-          }}
+          onSelectHotbar={selectHotbar}
           onCopyInvite={() => void handleCopyInvite()}
-          onReturnToMenu={handleReturnToMenu}
+          onReturnToMenu={returnToMenu}
           onToggleMute={() => {
             const next = !muted
             setMuted(next)
@@ -978,20 +534,17 @@ export function App() {
           onToggleTheme={toggleTheme}
           onFullscreen={() => gameSdk.requestFullscreen('inline')}
           onSendChat={(text) => {
-            engine.sendPlayerChat(text)
-            setTickVersion((v) => v + 1)
+            session.sendChat(text)
+            refreshHud()
           }}
-          onTouchInput={(key, pressed) => {
-            if (key === 'interact' && pressed) interactOnceRef.current = true
-            else inputRef.current[key] = pressed
-          }}
+          onTouchInput={controls.touch}
         />
       )}
 
-      {started && engine && engine.mode === 'tutorial' && tutorialVisible && !panel && (
+      {started && session && engine && engine.mode === 'tutorial' && tutorialVisible && !panel && (
         <TutorialCard
           engine={engine}
-          pressedKeys={pressedKeys}
+          pressedKeys={controls.pressedKeys}
           objectiveAngleRad={objectiveAngleRad}
           objectiveLabel={objectiveLabel}
           isTouch={isTouch}
@@ -1002,53 +555,39 @@ export function App() {
         />
       )}
 
-      {started && engine && panel === 'help' && (
+      {started && session && engine && panel === 'help' && (
         <HelpModal
-          pressedKeys={pressedKeys}
+          pressedKeys={controls.pressedKeys}
           onClose={() => setPanel(null)}
           onStartTutorialIsland={startTutorial}
         />
       )}
 
-      {started && engine && panel && panel !== 'help' && (
+      {started && session && engine && panel && panel !== 'help' && (
         <GamePanels
           panel={panel}
           engine={engine}
           renderer={rendererRef.current}
           station={station}
-          activeChest={activeChest}
+          activeChest={activeChestId ? engine.findChest(activeChestId) : null}
           tickVersion={tickVersion}
           boardsKey={`${sdkState.player.userId}:${progress.scoresVersion}`}
           onSelectStation={setStation}
           onCraft={(id) => {
-            if (engine.craftForPlayer(id)) {
-              setTickVersion((v) => v + 1)
-            }
+            session.craft(id)
+            refreshHud()
           }}
           onTrade={(id) => {
-            if (engine.executeTraderOffer(id)) {
-              setTickVersion((v) => v + 1)
-            }
+            session.trade(id)
+            refreshHud()
           }}
-          onEquipOrUse={(idx) => {
-            if (idx < 0) {
-              setTickVersion((v) => v + 1)
-              return
-            }
-            const item = engine.player.inventory[idx]
-            if (!item) return
-            const def = getItemDef(item.id)
-            if (def.category === 'food' || def.category === 'potion' || def.category === 'armor') {
-              engine.consumeItem(engine.player, item.id)
-            } else if (idx >= 9) {
-              const target = engine.player.hotbarIndex
-              const tmp = engine.player.inventory[target]
-              engine.player.inventory[target] = item
-              engine.player.inventory[idx] = tmp
-            } else {
-              engine.player.hotbarIndex = idx
-            }
-            setTickVersion((v) => v + 1)
+          onEquipOrUse={(index) => {
+            session.useSlot(index)
+            refreshHud()
+          }}
+          onMoveChestItem={(itemId, direction) => {
+            if (activeChestId) session.moveChestItem(activeChestId, itemId, direction)
+            refreshHud()
           }}
           onClose={() => setPanel(null)}
         />

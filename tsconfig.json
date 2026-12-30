@@ -14,8 +14,8 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "types": ["vite/client", "@cloudflare/workers-types", "bun"],
+    "types": ["vite/client", "bun"],
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src", "tests", "scripts/bench.ts", "vite.config.ts"]
+  "include": ["src", "tests", "scripts", "vite.config.ts"]
 }

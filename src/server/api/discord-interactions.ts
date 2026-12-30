@@ -4,14 +4,14 @@
 // Every interaction request is signed by Discord with Ed25519 over
 // X-Signature-Timestamp + raw body; the app's public key comes from the
 // Developer Portal (General Information -> Public Key).
-import { DISCORD_ENTRY_POINT_COMMAND, DISCORD_LAUNCH_COMMAND } from '../discord/commands'
+import { DISCORD_ENTRY_POINT_COMMAND, DISCORD_LAUNCH_COMMAND } from '../../discord/commands'
 
 export {
   DISCORD_COMMAND_TYPE,
   DISCORD_ENTRY_POINT_COMMAND,
   DISCORD_ENTRY_POINT_HANDLER,
   DISCORD_LAUNCH_COMMAND,
-} from '../discord/commands'
+} from '../../discord/commands'
 
 // Interaction types and callback types from the Discord docs.
 const INTERACTION_PING = 1

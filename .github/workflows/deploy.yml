@@ -35,7 +35,7 @@ jobs:
         run: bun run typecheck
       - name: Tests
         run: bun run test
-      - name: Build client and worker
+      - name: Build client
         run: bun run build
 
   deploy:

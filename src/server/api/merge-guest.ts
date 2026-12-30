@@ -2,7 +2,8 @@
 // Profiles merge (bests only go up), each world keeps the longer-played copy, and the
 // guest's leaderboard bests move to the account so one person is one row on a board.
 
-import { mergeProfiles } from '../game/profile'
+import { mergeProfiles } from '../../game/profile'
+import type { GameDatabase, SqlStatement } from '../database'
 
 export interface AccountIdentity {
   playerId: string
@@ -14,7 +15,7 @@ export const MAX_SAVES_PER_PLAYER = 16
 
 /** The account a merged guest now posts scores for, or null. */
 export async function findMergedAccount(
-  db: D1Database,
+  db: GameDatabase,
   guestId: string,
 ): Promise<AccountIdentity | null> {
   if (!guestId.startsWith('guest:')) return null
@@ -29,11 +30,11 @@ export async function findMergedAccount(
 
 /**
  * Merges `guestId` into `account`. Returns false when this guest was merged before.
- * Every write runs in one D1 batch, led by the guest_merges insert, so a second merge
+ * Every write runs in one transaction, led by the guest_merges insert, so a second merge
  * racing this one fails as a whole instead of applying twice.
  */
 export async function mergeGuestIntoAccount(
-  db: D1Database,
+  db: GameDatabase,
   guestId: string,
   account: AccountIdentity,
   nowMs: number,
@@ -42,7 +43,7 @@ export async function mergeGuestIntoAccount(
   if (!guestId.startsWith('guest:') || !isAccount) return false
   if (await findMergedAccount(db, guestId)) return false
 
-  const writes: D1PreparedStatement[] = [
+  const writes: SqlStatement[] = [
     db
       .prepare(
         'INSERT INTO guest_merges (guest_id, account_id, account_handle, account_name, merged_at) VALUES (?, ?, ?, ?, ?)',
@@ -56,7 +57,7 @@ export async function mergeGuestIntoAccount(
     .bind(guestId, account.playerId)
     .all<{ player_id: string; data: string }>()
   const parse = (id: string) => {
-    const row = profiles.results.find((r) => r.player_id === id)
+    const row = profiles.find((r) => r.player_id === id)
     try {
       return row ? JSON.parse(row.data) : null
     } catch {
@@ -81,8 +82,8 @@ export async function mergeGuestIntoAccount(
     .prepare('SELECT player_id, slot, data, play_sec FROM world_saves WHERE player_id IN (?, ?)')
     .bind(guestId, account.playerId)
     .all<{ player_id: string; slot: string; data: string; play_sec: number }>()
-  for (const g of saves.results.filter((r) => r.player_id === guestId)) {
-    const mine = saves.results.find((r) => r.player_id === account.playerId && r.slot === g.slot)
+  for (const g of saves.filter((r) => r.player_id === guestId)) {
+    const mine = saves.find((r) => r.player_id === account.playerId && r.slot === g.slot)
     if (mine && mine.play_sec >= g.play_sec) continue
     writes.push(
       db
@@ -105,7 +106,7 @@ export async function mergeGuestIntoAccount(
     .prepare('SELECT board, MAX(score) AS score, MIN(created_at) AS created_at FROM scores WHERE player_id = ? GROUP BY board')
     .bind(guestId)
     .all<{ board: string; score: number; created_at: number }>()
-  for (const b of bests.results) {
+  for (const b of bests) {
     writes.push(
       db
         .prepare(
@@ -126,7 +127,7 @@ export async function mergeGuestIntoAccount(
   writes.push(db.prepare('DELETE FROM scores WHERE player_id = ?').bind(guestId))
 
   try {
-    await db.batch(writes)
+    await db.transaction(writes)
   } catch {
     // Another request merged this guest first.
     return false

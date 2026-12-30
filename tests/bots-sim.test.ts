@@ -112,9 +112,10 @@ describe('Headless Multi-Bot Survival Simulation', () => {
     const eng = new GameEngine({
       mode: 'tutorial',
       includeBots: true, // tutorial mode must always force bots OFF
-      callbacks: {
-        onOpenStation: (st) => {
-          openedStation = st
+      hooks: {
+        onActorEvent: (_actor, event) => {
+          if (event.type !== 'openStation') return
+          openedStation = event.station
           eng.telemetry.openedCraft = true
         },
       },
