@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5189",
     "start": "bun run src/server/index.ts",
-    "discord:entry-point": "node --env-file-if-exists=.env --experimental-strip-types src/server/discord-entry-point.ts",
+    "discord:entry-point": "node --env-file-if-exists=.env --experimental-strip-types src/server/discord-entry-point.ts -- --register",
     "build": "vite build && node scripts/postbuild.mjs",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",

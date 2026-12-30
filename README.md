@@ -325,8 +325,10 @@ To check the live App Launcher entry without starting the server, set
 the Bun server use `DISCORD_CLIENT_ID` when set. With Node 22.17+ run
 
 ```sh
-npm run discord:entry-point                # Read-only check for type 4 with handler 2
-npm run discord:entry-point -- --register  # Create or update only the launch entry
+# Create or update only the launch entry
+npm run discord:entry-point
+# Read-only check for type 4 with handler 2
+node --env-file-if-exists=.env --experimental-strip-types src/server/discord-entry-point.ts
 ```
 
 The check accepts Discord's default launch description. Registration applies
@@ -391,8 +393,8 @@ run `ssh vultr-docker almighty-deploy`).
    `https://95.179.178.176/api/discord/interactions` and save. Discord sends a
    signed PING and only saves the URL when the server has the matching
    `DISCORD_PUBLIC_KEY`.
-7. Run `npm run discord:entry-point` to verify the global entry point. The
-   check covers registration only. Test the URL mapping by opening the
+7. Run `npm run discord:entry-point` to register the global entry point. This
+   covers registration only. Test the URL mapping by opening the
    Activity in Discord.
 8. Add the app to your server: open `https://95.179.178.176/api/discord/login`
    in a browser (or click **Sign in with Discord** on the title screen), pick

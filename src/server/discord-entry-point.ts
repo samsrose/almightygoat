@@ -1,8 +1,9 @@
 import { discordApplicationId, syncDiscordCommands } from './discord-commands.ts'
 
 async function main() {
-  const args = process.argv.slice(2)
-  if (args.length > 1 || (args.length === 1 && args[0] !== '--register')) {
+  // Node (and some script runners) pass a literal `--` separator through; ignore it.
+  const args = process.argv.slice(2).filter((arg) => arg !== '--')
+  if (args.some((arg) => arg !== '--register')) {
     throw new Error('Usage: npm run discord:entry-point [-- --register]')
   }
   const applicationId = discordApplicationId(process.env)
@@ -11,7 +12,7 @@ async function main() {
     throw new Error('Set DISCORD_BOT_TOKEN and either DISCORD_CLIENT_ID or VITE_DISCORD_CLIENT_ID in .env.')
   }
 
-  const register = args[0] === '--register'
+  const register = args.includes('--register')
   const result = await syncDiscordCommands({
     applicationId,
     botToken,
