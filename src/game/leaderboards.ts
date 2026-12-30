@@ -12,6 +12,9 @@ export interface BoardDef {
   max: number
 }
 
+/** Most names shown on a board. Extra rows make the Discord iframe scroll. */
+export const LEADERBOARD_LIMIT = 10
+
 export const BOARDS: readonly BoardDef[] = [
   { id: 'global', label: 'Score', ranks: 'Best score in a survival world', max: 2_000_000 },
   { id: 'score_rush', label: 'Rush', ranks: 'Best 10-minute Score Rush', max: 60_000 },

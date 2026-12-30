@@ -52,9 +52,9 @@ export function createInitialBosses(world: MultiPlaneWorld): BossEntity[] {
   }
 
   return [
-    make('air_wizard', 'Air Wizard', 2, lm.airWizardSpawn.tx, lm.airWizardSpawn.ty, 220),
+    make('air_wizard', 'Arch Mage', 2, lm.airWizardSpawn.tx, lm.airWizardSpawn.ty, 220),
     make('obsidian_knight', 'Obsidian Knight', -4, lm.obsidianKnightSpawn.tx, lm.obsidianKnightSpawn.ty, 340),
-    make('magma_wyrm', 'Magma Wyrm', -5, lm.magmaWyrmSpawn.tx, lm.magmaWyrmSpawn.ty, 460, 8),
+    make('magma_wyrm', 'Dire Great Wolf', -5, lm.magmaWyrmSpawn.tx, lm.magmaWyrmSpawn.ty, 460, 8),
     make('frost_titan', 'Frost Titan', 0, lm.frostTitanSpawn.tx, lm.frostTitanSpawn.ty, 280),
   ]
 }
@@ -128,7 +128,7 @@ export function updateBossAI(
         : 'up'
 
   if (boss.kind === 'air_wizard') {
-    // Classic Minicraft Air Wizard: dashes around target, fires spiraling wind-spark volleys,
+    // Arch Mage: dashes around target, fires spiraling wind-spark volleys,
     // briefly staggered when struck!
     if (boss.state === 'stunned') {
       if (boss.stateTimer <= 0) {
@@ -353,27 +353,27 @@ export function getBossDrops(kind: BossKind): Array<{ id: string; count: number 
   switch (kind) {
     case 'air_wizard':
       return [
-        { id: 'thunder_crystal', count: 4 },
-        { id: 'gem', count: 4 },
-        { id: 'potion_speed', count: 2 },
+        { id: 'thunder_crystal', count: 2 },
+        { id: 'gem', count: 2 },
+        { id: 'potion_speed', count: 1 },
       ]
     case 'obsidian_knight':
       return [
         { id: 'obsidian_heart', count: 1 },
-        { id: 'obsidian_shard', count: 8 },
-        { id: 'gem', count: 4 },
+        { id: 'obsidian_shard', count: 4 },
+        { id: 'gem', count: 2 },
       ]
     case 'magma_wyrm':
       return [
-        { id: 'starsteel_bar', count: 6 },
-        { id: 'mythril_bar', count: 6 },
+        { id: 'starsteel_bar', count: 3 },
+        { id: 'mythril_bar', count: 3 },
         { id: 'obsidian_heart', count: 1 },
       ]
     case 'frost_titan':
       return [
-        { id: 'gem', count: 5 },
-        { id: 'thunder_crystal', count: 3 },
-        { id: 'potion_strength', count: 2 },
+        { id: 'gem', count: 2 },
+        { id: 'thunder_crystal', count: 1 },
+        { id: 'potion_strength', count: 1 },
       ]
   }
 }

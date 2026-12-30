@@ -188,7 +188,7 @@ describe('API Bearer Auth, Framing Headers, Discord Sign-in & Leaderboards', () 
     expect(loginUrl.searchParams.get('client_id')).toBe(CLIENT_ID)
     expect(loginUrl.searchParams.get('response_type')).toBe('code')
     expect(loginUrl.searchParams.get('redirect_uri')).toBe(`${SITE}/api/discord/callback`)
-    expect(loginUrl.searchParams.get('scope')).toBe('identify applications.commands bot')
+    expect(loginUrl.searchParams.get('scope')).toBe('identify guilds.members.read applications.commands bot')
     expect(loginUrl.searchParams.get('integration_type')).toBe('0')
     expect(loginUrl.searchParams.get('prompt')).toBe('consent')
     const state = loginUrl.searchParams.get('state') ?? ''

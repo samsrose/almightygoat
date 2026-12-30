@@ -13,12 +13,12 @@ const IDLE: InputState = {
 }
 
 describe('4 Multi-Phase Boss AI State Machines', () => {
-  test('Air Wizard dashes, fires wind-spark volleys, shifts phases, and interrupts on hit', () => {
+  test('Arch Mage dashes, fires wind-spark volleys, shifts phases, and interrupts on hit', () => {
     const eng = new GameEngine({ seed: 505, includeBots: false })
     const aw = eng.bosses.find((b) => b.kind === 'air_wizard')!
     expect(aw.plane).toBe(2)
 
-    // Place player near Air Wizard on Sky +2
+    // Place player near Arch Mage on Sky +2
     eng.player.plane = 2
     eng.player.x = aw.x - 40
     eng.player.y = aw.y
@@ -83,7 +83,7 @@ describe('4 Multi-Phase Boss AI State Machines', () => {
     expect(eng.quests.find((q) => q.id === 'ch7_obsidian_dungeon')?.completed).toBe(true)
   })
 
-  test('Magma Wyrm maintains 8 trailing segments and emits lava orb volleys', () => {
+  test('Dire Great Wolf maintains 8 trailing segments and emits lava orb volleys', () => {
     const eng = new GameEngine({ seed: 707, includeBots: false })
     const wyrm = eng.bosses.find((b) => b.kind === 'magma_wyrm')!
     expect(wyrm.plane).toBe(-5)

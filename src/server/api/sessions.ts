@@ -6,11 +6,13 @@ import type { GameDatabase } from '../database'
 const MAX_TOKEN_BYTES = 4096
 const DEFAULT_SESSION_TTL_MS = 7 * 86_400_000
 
-/** A Discord Activity user verified by the caller against Discord's `/users/@me`. */
+/** A Discord user verified by the caller against Discord's `/users/@me`. */
 export interface VerifiedDiscordUser {
   id: string
   username: string
   globalName?: string | null
+  /** Server profile nickname in the guild the Activity (or install) came from. */
+  guildNick?: string | null
   avatarUrl?: string | null
 }
 
@@ -255,10 +257,11 @@ export function createGameSessionStore(config?: {
 
       let user: GameSessionUser
       if (input.discord) {
-        // Discord Activity: one player per Discord user, named by Discord.
+        // Discord: one player per Discord user. The game name is the server profile
+        // nickname when Discord has one, then the account display name, then the username.
         const d = input.discord
         const handle = sanitizePlayerHandle(d.username.toLowerCase(), `discord_${d.id.slice(-4)}`)
-        const displayName = sanitizeDisplayName(d.globalName || d.username, handle)
+        const displayName = sanitizeDisplayName(d.guildNick || d.globalName || d.username, handle)
         user = {
           playerId: `discord:${d.id}`,
           handle,

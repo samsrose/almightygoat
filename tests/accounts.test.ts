@@ -12,11 +12,26 @@ const DISCORD_USERS: Record<string, { id: string; username: string; global_name:
   nova: { id: '100000000000000002', username: 'nova', global_name: 'Nova' },
 }
 
-/** Stands in for Discord's /users/@me. */
-const fakeDiscord = (async (_url: string, init?: RequestInit) => {
-  const token = new Headers(init?.headers).get('authorization')?.slice(7) ?? ''
+const GUILD_ID = '900000000000000001'
+const GUILD_NICKS: Record<string, string> = {
+  kairo: 'Dyno',
+}
+
+/** Stands in for Discord's /users/@me and guild member endpoints. */
+const fakeDiscord = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  const token = new Headers(init?.headers).get('authorization')?.replace(/^Bearer\s+/i, '') ?? ''
   const user = DISCORD_USERS[token]
-  return user ? Response.json(user) : new Response('no', { status: 401 })
+  if (url === 'https://discord.com/api/users/@me') {
+    return user ? Response.json(user) : new Response('no', { status: 401 })
+  }
+  const memberMatch = url.match(/^https:\/\/discord\.com\/api\/users\/@me\/guilds\/(\d+)\/member$/)
+  if (memberMatch) {
+    if (!user) return new Response('no', { status: 401 })
+    if (memberMatch[1] !== GUILD_ID) return new Response('missing', { status: 404 })
+    return Response.json({ nick: GUILD_NICKS[token] ?? null, user })
+  }
+  return new Response('unexpected', { status: 500 })
 }) as unknown as typeof fetch
 
 function setup() {
@@ -69,6 +84,18 @@ describe('Discord accounts', () => {
     expect(acct.playerId).toBe('discord:100000000000000001')
     expect(acct.authenticated).toBe(true)
     expect([acct.handle, acct.displayName]).toEqual(['kairo_99', 'Kairo'])
+
+    const named = await session({ discordAccessToken: discord, discordGuildId: GUILD_ID })
+    expect([named.handle, named.displayName]).toEqual(['kairo_99', 'Dyno'])
+    await call('POST', '/api/leaderboard', { token: named.token, body: { board: 'depth', score: 2 } })
+    const depthBoard = (await call('GET', '/api/leaderboard?board=depth')).json.entries as Array<{
+      rank: number
+      handle: string
+      displayName: string
+      score: number
+      isYou: boolean
+    }>
+    expect(depthBoard).toEqual([{ rank: 1, handle: 'kairo_99', displayName: 'Dyno', score: 2, isYou: false }])
 
     const profile = emptyProfile()
     profile.bests.depth = 2

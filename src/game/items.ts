@@ -204,7 +204,7 @@ const SPECIAL_ITEMS: ItemDef[] = [
   { id: 'bone', name: 'Bone', category: 'resource', stackable: true, description: 'Dropped by skeletons.' },
   { id: 'arrow', name: 'Arrows', category: 'resource', stackable: true, description: 'Ammunition for any bow.' },
   { id: 'obsidian_heart', name: 'Obsidian Heart', category: 'potion', stackable: true, description: 'Consume to permanently raise Max HP by +2!' },
-  { id: 'air_totem', name: 'Totem of Air', category: 'resource', stackable: true, description: 'Use on Sky +2/+3 to summon the Air Wizard!' },
+  { id: 'air_totem', name: 'Totem of Air', category: 'resource', stackable: true, description: 'Use on Sky +2/+3 to summon the Arch Mage!' },
 
   // Food & Farming
   { id: 'wheat', name: 'Wheat Seeds', category: 'food', stackable: true, description: 'Plant on farmland or bake into Bread.', foodHeal: 1, foodHunger: 1 },

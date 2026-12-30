@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { checkBoardValue, isBoardId, type BoardId } from '../../game/leaderboards'
+import { checkBoardValue, isBoardId, LEADERBOARD_LIMIT, type BoardId } from '../../game/leaderboards'
 import { normalizeProfile, SLOT_RE } from '../../game/profile'
 import { isPrivateSlot } from '../../game/save'
 import type { GameDatabase, SqlStatement } from '../database'
@@ -64,8 +64,11 @@ interface DiscordProfile {
   id: string
   username: string
   globalName: string | null
+  guildNick: string | null
   avatarUrl: string | null
 }
+
+const DISCORD_SNOWFLAKE = /^\d{5,32}$/
 
 /** Receives a log-safe description of why a Discord request failed. */
 type DiscordFailureReporter = (reason: string) => void
@@ -117,10 +120,70 @@ async function fetchDiscordProfile(
       typeof user.avatar === 'string' && /^[A-Za-z0-9_]+$/.test(user.avatar)
         ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64`
         : null
-    return { id: user.id, username: user.username, globalName, avatarUrl }
+    return { id: user.id, username: user.username, globalName, guildNick: null, avatarUrl }
   } catch (err) {
     return failed(describeDiscordException(err))
   }
+}
+
+function readDiscordNick(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+/** Reads the player's server profile nickname. A missing nick is not a sign-in failure. */
+async function fetchDiscordGuildNick(opts: {
+  guildId: string
+  userId: string
+  accessToken: string
+  botToken?: string
+  fetchImpl: typeof fetch
+}): Promise<string | null> {
+  if (!DISCORD_SNOWFLAKE.test(opts.guildId) || !DISCORD_SNOWFLAKE.test(opts.userId)) return null
+  const readNick = async (url: string, authorization: string) => {
+    try {
+      const res = await opts.fetchImpl(url, {
+        headers: { Authorization: authorization },
+        signal: AbortSignal.timeout(8_000),
+      })
+      if (!res.ok) return null
+      const member = (await res.json()) as { nick?: unknown }
+      return readDiscordNick(member.nick)
+    } catch {
+      return null
+    }
+  }
+  const fromUser = await readNick(
+    `https://discord.com/api/users/@me/guilds/${opts.guildId}/member`,
+    `Bearer ${opts.accessToken}`,
+  )
+  if (fromUser) return fromUser
+  const botToken = opts.botToken?.trim()
+  if (!botToken) return null
+  return readNick(
+    `https://discord.com/api/guilds/${opts.guildId}/members/${opts.userId}`,
+    `Bot ${botToken}`,
+  )
+}
+
+async function withGuildProfile(
+  profile: DiscordProfile,
+  opts: {
+    guildId?: string | null
+    accessToken: string
+    botToken?: string
+    fetchImpl: typeof fetch
+  },
+): Promise<DiscordProfile> {
+  const guildId = opts.guildId?.trim() ?? ''
+  if (!guildId) return profile
+  const guildNick = await fetchDiscordGuildNick({
+    guildId,
+    userId: profile.id,
+    accessToken: opts.accessToken,
+    botToken: opts.botToken,
+    fetchImpl: opts.fetchImpl,
+  })
+  return guildNick ? { ...profile, guildNick } : profile
 }
 
 const DISCORD_OAUTH_AUTHORIZE_URL = 'https://discord.com/oauth2/authorize'
@@ -131,7 +194,7 @@ const DISCORD_OAUTH_RETRY_COOKIE = 'discord_oauth_retry'
 // identify = who the player is; applications.commands = lets Discord install the app to a
 // server (guild install), which is what makes the Activity available there; bot = also adds
 // the app's bot user to the server's member list.
-const DISCORD_OAUTH_SCOPES = 'identify applications.commands bot'
+const DISCORD_OAUTH_SCOPES = 'identify guilds.members.read applications.commands bot'
 
 function randomOAuthState(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
@@ -145,7 +208,7 @@ async function exchangeDiscordCode(opts: {
   redirectUri?: string
   fetchImpl: typeof fetch
   onFailure?: DiscordFailureReporter
-}): Promise<string | null> {
+}): Promise<{ accessToken: string; guildId: string | null } | null> {
   const failed = (reason: string) => {
     opts.onFailure?.(reason)
     return null
@@ -163,10 +226,16 @@ async function exchangeDiscordCode(opts: {
       }).toString(),
     })
     if (!res.ok) return failed(await describeDiscordRefusal(res))
-    const data = (await res.json().catch(() => null)) as { access_token?: unknown } | null
-    return typeof data?.access_token === 'string' && data.access_token
-      ? data.access_token
-      : failed('no access token in response')
+    const data = (await res.json().catch(() => null)) as {
+      access_token?: unknown
+      guild?: { id?: unknown }
+    } | null
+    if (typeof data?.access_token !== 'string' || !data.access_token) {
+      return failed('no access token in response')
+    }
+    const guildId =
+      typeof data.guild?.id === 'string' && DISCORD_SNOWFLAKE.test(data.guild.id) ? data.guild.id : null
+    return { accessToken: data.access_token, guildId }
   } catch (err) {
     return failed(describeDiscordException(err))
   }
@@ -352,6 +421,8 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     const body = (await c.req.json().catch(() => ({}))) as {
       /** Discord Activity OAuth access token: the server checks it with Discord. */
       discordAccessToken?: string
+      /** Guild the Activity was opened in, used to read the server profile name. */
+      discordGuildId?: string
       handle?: string
       displayName?: string
       /** The guest session this browser played under before signing in. */
@@ -368,6 +439,12 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
       }
       discord = await fetchDiscordProfile(body.discordAccessToken, fetchImpl)
       if (!discord) return c.json({ error: 'Invalid Discord access token.' }, 401)
+      discord = await withGuildProfile(discord, {
+        guildId: typeof body.discordGuildId === 'string' ? body.discordGuildId : null,
+        accessToken: body.discordAccessToken,
+        botToken: env.DISCORD_BOT_TOKEN,
+        fetchImpl,
+      })
     }
     // A valid session token renews the same player instead of minting a new guest each load.
     const current = c.get('player')
@@ -408,6 +485,17 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
       if (guest && !guest.authenticated) {
         mergedGuest = await mergeGuestIntoAccount(db, guest.playerId, issued.user, now())
       }
+    }
+
+    if (issued.user.authenticated) {
+      await db
+        .prepare('UPDATE scores SET handle = ?, display_name = ? WHERE player_id = ?')
+        .bind(issued.user.handle, issued.user.displayName, issued.user.playerId)
+        .run()
+      await db
+        .prepare('UPDATE player_profiles SET handle = ?, display_name = ? WHERE player_id = ?')
+        .bind(issued.user.handle, issued.user.displayName, issued.user.playerId)
+        .run()
     }
 
     const exp = now() + sessionTtlMs
@@ -540,7 +628,7 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     }
     const fetchImpl = options?.fetchImpl ?? fetch
     let failure = 'token exchange or /users/@me failed'
-    const accessToken = await exchangeDiscordCode({
+    const exchanged = await exchangeDiscordCode({
       clientId,
       clientSecret,
       code,
@@ -550,11 +638,20 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
         failure = `token exchange failed: ${reason}`
       },
     })
-    const profile = accessToken
+    const accessToken = exchanged?.accessToken ?? null
+    let profile = accessToken
       ? await fetchDiscordProfile(accessToken, fetchImpl, (reason) => {
           failure = `/users/@me failed: ${reason}`
         })
       : null
+    if (profile && accessToken) {
+      profile = await withGuildProfile(profile, {
+        guildId: exchanged?.guildId,
+        accessToken,
+        botToken: env.DISCORD_BOT_TOKEN,
+        fetchImpl,
+      })
+    }
     if (!profile) {
       return fail(
         failure,
@@ -572,6 +669,14 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
         502,
       )
     }
+    await db
+      .prepare('UPDATE scores SET handle = ?, display_name = ? WHERE player_id = ?')
+      .bind(issued.user.handle, issued.user.displayName, issued.user.playerId)
+      .run()
+    await db
+      .prepare('UPDATE player_profiles SET handle = ?, display_name = ? WHERE player_id = ?')
+      .bind(issued.user.handle, issued.user.displayName, issued.user.playerId)
+      .run()
     // The token travels in the URL fragment (not sent to servers or logs); the page
     // adopts it into the game session and removes it from the address bar.
     c.header('Set-Cookie', clearStateCookie)
@@ -591,34 +696,36 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     const code = typeof body.code === 'string' ? body.code.trim() : ''
     if (!code || code.length > 1024) return c.json({ error: 'Missing code.' }, 400)
     const fetchImpl = options?.fetchImpl ?? fetch
-    const accessToken = await exchangeDiscordCode({
+    const exchanged = await exchangeDiscordCode({
       clientId,
       clientSecret,
       code,
       fetchImpl,
       onFailure: (reason) => console.warn(`[discord-oauth] token: token exchange failed: ${reason}`),
     })
-    if (!accessToken) return c.json({ error: 'Discord login failed.' }, 502)
-    return c.json({ access_token: accessToken })
+    if (!exchanged) return c.json({ error: 'Discord login failed.' }, 502)
+    return c.json({ access_token: exchanged.accessToken })
   })
 
   app.get('/api/leaderboard', async (c) => {
     const boardParam = c.req.query('board') ?? 'global'
     if (!isBoardId(boardParam)) return c.json({ error: 'Unknown board.' }, 400)
     const board: BoardId = boardParam
-    const limit = Math.max(1, Math.min(50, Number(c.req.query('limit')) || 10))
+    const requested = Number(c.req.query('limit'))
+    const limit = Math.max(1, Math.min(LEADERBOARD_LIMIT, requested || LEADERBOARD_LIMIT))
     const session = c.get('player')
     const player = session ? await scoreOwner(db, session) : null
 
     // Real players only: one row per player (their best), earliest to reach it first on ties.
     const rows = await db.prepare(
-      'SELECT player_id, handle, MAX(score) AS score, created_at FROM scores WHERE board = ? GROUP BY player_id ORDER BY score DESC, created_at ASC LIMIT ?',
+      'SELECT player_id, handle, display_name, MAX(score) AS score, created_at FROM scores WHERE board = ? GROUP BY player_id ORDER BY score DESC, created_at ASC LIMIT ?',
     )
       .bind(board, limit)
-      .all<{ player_id: string; handle: string; score: number; created_at: number }>()
+      .all<{ player_id: string; handle: string; display_name: string; score: number; created_at: number }>()
     const entries = rows.map((r, i) => ({
       rank: i + 1,
       handle: r.handle,
+      displayName: r.display_name || r.handle,
       score: r.score,
       isYou: player ? r.player_id === player.playerId : false,
     }))

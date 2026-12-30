@@ -96,6 +96,37 @@ const MAX_MOB_CAP = 64
 const FORGOTTEN_MOB_PX = 420
 const FROST_TITAN_RESPAWN_SEC = 180
 
+/** Chance-based loot from slain creatures. Counts stay small so combat is not a loot faucet. */
+export const MOB_DROPS: Record<MobKind, ReadonlyArray<{ id: string; count: number; chance: number }>> = {
+  zombie: [
+    { id: 'cloth', count: 1, chance: 0.55 },
+    { id: 'iron_ore', count: 1, chance: 0.18 },
+  ],
+  slime: [{ id: 'slime', count: 1, chance: 0.6 }],
+  skeleton: [
+    { id: 'bone', count: 1, chance: 0.55 },
+    { id: 'arrow', count: 2, chance: 0.4 },
+  ],
+  creeper: [
+    { id: 'coal', count: 1, chance: 0.55 },
+    { id: 'gem', count: 1, chance: 0.12 },
+  ],
+  snake: [{ id: 'snake_scale', count: 1, chance: 0.55 }],
+  knight: [
+    { id: 'obsidian_shard', count: 1, chance: 0.5 },
+    { id: 'iron_bar', count: 1, chance: 0.22 },
+  ],
+  sheep: [
+    { id: 'cloth', count: 1, chance: 0.6 },
+    { id: 'raw_meat', count: 1, chance: 0.45 },
+  ],
+  cow: [
+    { id: 'leather', count: 1, chance: 0.6 },
+    { id: 'raw_meat', count: 1, chance: 0.5 },
+  ],
+  pig: [{ id: 'raw_meat', count: 1, chance: 0.6 }],
+}
+
 export class GameEngine {
   readonly world: MultiPlaneWorld
   readonly mode: GameMode
@@ -690,11 +721,11 @@ export class GameEngine {
     if (stepId === 'mine_stone') {
       const stone = countItem(p.inventory, 'stone')
       const wood = countItem(p.inventory, 'wood')
-      if (stone >= 5 && wood >= 3) {
+      if (stone >= 8 && wood >= 5) {
         const wb = this.world.furniture.find((f) => f.plane === p.plane && f.type === 'workbench')
         return wb ? { tx: wb.tx, ty: wb.ty, label: 'Workbench [E]' } : null
       }
-      if (stone >= 5 && wood < 3) {
+      if (stone >= 8 && wood < 5) {
         const tree = findNearest((t) => t === TileId.TREE_OAK || t === TileId.TREE_PINE)
         return tree ? { ...tree, label: 'Oak Tree' } : null
       }
@@ -704,7 +735,7 @@ export class GameEngine {
 
     if (stepId === 'smelt_iron') {
       const hasOre =
-        countItem(p.inventory, 'iron_ore') >= 2 && countItem(p.inventory, 'coal') >= 1
+        countItem(p.inventory, 'iron_ore') >= 3 && countItem(p.inventory, 'coal') >= 2
       if (p.plane === 0) {
         if (hasOre) {
           const fn = this.world.furniture.find((f) => f.plane === 0 && f.type === 'furnace')
@@ -718,7 +749,7 @@ export class GameEngine {
           const up = findNearest((t) => t === TileId.STAIRS_UP, 20)
           return up ? { ...up, label: 'Surface [E]' } : null
         }
-        const needCoal = countItem(p.inventory, 'coal') < 1
+        const needCoal = countItem(p.inventory, 'coal') < 2
         const ore = findNearest((t) => (needCoal ? t === TileId.COAL_ORE : t === TileId.IRON_ORE), 14)
         return ore ? { ...ore, label: needCoal ? 'Coal Ore' : 'Iron Ore' } : null
       }
@@ -1027,7 +1058,7 @@ export class GameEngine {
           aw.y = actor.y
           if (this.mode !== 'creative') removeItemFromInventory(actor.inventory, 'air_totem', 1)
           this.sound(actor, 'boss_roar')
-          this.toast(actor, 'Air Wizard re-summoned!')
+          this.toast(actor, 'Arch Mage re-summoned!')
           return true
         }
       }
@@ -1843,19 +1874,10 @@ export class GameEngine {
         if (brain) brain.kpis.mobsSlain++
       }
 
-      const dropTable: Record<MobKind, Array<[string, number]>> = {
-        zombie: [['cloth', 1], ['iron_ore', 1]],
-        slime: [['slime', 2]],
-        skeleton: [['bone', 2], ['arrow', 4]],
-        creeper: [['coal', 3], ['gem', 1]],
-        snake: [['snake_scale', 2]],
-        knight: [['obsidian_shard', 2], ['iron_bar', 1]],
-        sheep: [['cloth', 2], ['raw_meat', 1]],
-        cow: [['leather', 2], ['raw_meat', 2]],
-        pig: [['raw_meat', 2]],
-      }
-      for (const [id, count] of dropTable[mob.kind]) {
-        this.spawnDrop(mob.plane, mob.x, mob.y, id, count)
+      for (const drop of MOB_DROPS[mob.kind]) {
+        if (this.rng() < drop.chance) {
+          this.spawnDrop(mob.plane, mob.x, mob.y, drop.id, drop.count)
+        }
       }
     }
   }
@@ -1863,7 +1885,7 @@ export class GameEngine {
   private damageBoss(boss: BossEntity, dmg: number, attacker: ActorState | null): void {
     boss.hp -= dmg
     boss.hurtTimer = 0.2
-    // Classic Minicraft Air Wizard mechanic: hits briefly interrupt his volley!
+    // Arch Mage mechanic: hits briefly interrupt the volley!
     if (boss.kind === 'air_wizard' && boss.state === 'volley') {
       boss.state = 'stunned'
       boss.stateTimer = 0.45

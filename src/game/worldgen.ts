@@ -241,7 +241,7 @@ export function generateWorld(seedInput: string | number = 4205): GeneratedWorld
   }
   setTileRaw(upper1, watchtowerLadder.tx, watchtowerLadder.ty, TileId.LADDER_DOWN)
 
-  // 3. PLANE +2: SKY ISLANDS & AIR WIZARD ARENA
+  // 3. PLANE +2: SKY ISLANDS & ARCH MAGE ARENA
   const sky2 = planes[2]
   for (let y = 0; y < WORLD_SIZE; y++) {
     for (let x = 0; x < WORLD_SIZE; x++) {
@@ -252,7 +252,7 @@ export function generateWorld(seedInput: string | number = 4205): GeneratedWorld
       }
     }
   }
-  // Main Sky Island plaza matching skyStairs & Air Wizard arena
+  // Main Sky Island plaza matching skyStairs & Arch Mage arena
   const airWizardSpawn = { tx: cx, ty: cy - 2 }
   for (let y = cy - 16; y <= cy + 8; y++) {
     for (let x = cx - 14; x <= cx + 14; x++) {
@@ -395,7 +395,7 @@ export function generateWorld(seedInput: string | number = 4205): GeneratedWorld
   setTileRaw(dung, stairs45.tx, stairs45.ty, TileId.STAIRS_DOWN)
   const obsidianKnightSpawn = { tx: cx, ty: cy }
 
-  // 7. PLANE -5: ABYSSAL CORE (Mythril, Starsteel & Magma Wyrm!)
+  // 7. PLANE -5: ABYSSAL CORE (Mythril, Starsteel & Dire Great Wolf!)
   const abyss = planes[-5]
   fillRect(abyss, 0, 0, WORLD_SIZE, WORLD_SIZE, TileId.HARD_ROCK)
   for (let y = cy - 18; y <= cy + 18; y++) {

@@ -131,13 +131,13 @@ export const BOT_ROSTER_CONFIG: Array<{
 ]
 
 export const TRADER_OFFERS: TraderOffer[] = [
-  { id: 'tr_arrows', costItem: 'wood', costCount: 4, giveItem: 'arrow', giveCount: 12, label: '4 Wood → 12 Arrows' },
-  { id: 'tr_lantern', costItem: 'stone', costCount: 8, giveItem: 'lantern', giveCount: 1, label: '8 Stone → 1 Lantern' },
-  { id: 'tr_health_pot', costItem: 'wood', costCount: 6, giveItem: 'potion_health', giveCount: 2, label: '6 Wood → 2 Health Potions' },
-  { id: 'tr_light_pot', costItem: 'stone', costCount: 6, giveItem: 'potion_light', giveCount: 2, label: '6 Stone → 2 Light Potions' },
-  { id: 'tr_iron', costItem: 'wood', costCount: 10, giveItem: 'iron_bar', giveCount: 3, label: '10 Wood → 3 Iron Bars' },
-  { id: 'tr_boat', costItem: 'stone', costCount: 6, giveItem: 'boat_item', giveCount: 1, label: '6 Stone → 1 Boat' },
-  { id: 'tr_gem', costItem: 'gold_bar', costCount: 3, giveItem: 'gem', giveCount: 2, label: '3 Gold Bars → 2 Almighty' },
+  { id: 'tr_arrows', costItem: 'wood', costCount: 6, giveItem: 'arrow', giveCount: 12, label: '6 Wood → 12 Arrows' },
+  { id: 'tr_lantern', costItem: 'stone', costCount: 12, giveItem: 'lantern', giveCount: 1, label: '12 Stone → 1 Lantern' },
+  { id: 'tr_health_pot', costItem: 'wood', costCount: 9, giveItem: 'potion_health', giveCount: 2, label: '9 Wood → 2 Health Potions' },
+  { id: 'tr_light_pot', costItem: 'stone', costCount: 9, giveItem: 'potion_light', giveCount: 2, label: '9 Stone → 2 Light Potions' },
+  { id: 'tr_iron', costItem: 'wood', costCount: 15, giveItem: 'iron_bar', giveCount: 3, label: '15 Wood → 3 Iron Bars' },
+  { id: 'tr_boat', costItem: 'stone', costCount: 9, giveItem: 'boat_item', giveCount: 1, label: '9 Stone → 1 Boat' },
+  { id: 'tr_gem', costItem: 'gold_bar', costCount: 5, giveItem: 'gem', giveCount: 2, label: '5 Gold Bars → 2 Almighty' },
 ]
 
 const BOT_CHAT_LINES: Record<BotRole, string[]> = {
@@ -154,7 +154,7 @@ const BOT_CHAT_LINES: Record<BotRole, string[]> = {
     'smelting iron bars soon',
   ],
   raider: [
-    'anyone want to raid the Air Wizard on Sky +2?',
+    'anyone want to raid the Arch Mage on Sky +2?',
     'watching your flank with iron gear',
     'Obsidian Knight hits hard, bring health potions',
     'cleared a couple mobs near camp',
@@ -429,6 +429,44 @@ function findNearbyTile(
     }
   }
   return best
+}
+
+const BOT_BODY_RADIUS = 4.5
+
+function botBodyBlocked(world: MultiPlaneWorld, actor: ActorState, x = actor.x, y = actor.y): boolean {
+  return world.isBlockedAtPixel(actor.plane, x, y, BOT_BODY_RADIUS, actor.inBoat, false)
+}
+
+/** Snap a bot out of a wall it is overlapping so collision does not pin it in place. */
+function unstickBlockedBot(actor: ActorState, brain: BotBrain, hooks: BotActionHooks): boolean {
+  if (!botBodyBlocked(hooks.world, actor)) return false
+  const tx = Math.floor(actor.x / 16)
+  const ty = Math.floor(actor.y / 16)
+  const candidates: Array<[number, number]> = [
+    [tx, ty],
+    [brain.homeTx, brain.homeTy],
+    [tx + 1, ty],
+    [tx - 1, ty],
+    [tx, ty + 1],
+    [tx, ty - 1],
+    [tx + 1, ty + 1],
+    [tx - 1, ty + 1],
+  ]
+  for (const [cx, cy] of candidates) {
+    if (!hooks.world.inBounds(cx, cy)) continue
+    const px = cx * 16 + 8
+    const py = cy * 16 + 8
+    if (!botBodyBlocked(hooks.world, actor, px, py)) {
+      actor.x = px
+      actor.y = py
+      actor.vx = 0
+      actor.vy = 0
+      brain.path = []
+      brain.pathTimer = 0
+      return true
+    }
+  }
+  return false
 }
 
 function isWalkableForBot(
@@ -727,6 +765,7 @@ export function stepBotAI(
     brain.stuckSec = 0
     brain.path = []
     brain.pathTimer = 0
+    if (unstickBlockedBot(actor, brain, hooks)) return
     // If blocked by a choppable/mineable tile right in front, clear it!
     const fx = tx + (actor.dir === 'right' ? 1 : actor.dir === 'left' ? -1 : 0)
     const fy = ty + (actor.dir === 'down' ? 1 : actor.dir === 'up' ? -1 : 0)
@@ -898,10 +937,11 @@ function stepHomesteadBuilder(
   const needsCabinFloors = brain.builtCabinFloors < 9 && countItem(actor.inventory, 'wood_floor_item') === 0
   const needsWalls = brain.builtCabinFloors >= 9 && brain.builtCabinWalls < 5 && countItem(actor.inventory, 'wood_wall_item') === 0
   const needsLadder = !brain.placedLadder && countItem(actor.inventory, 'ladder_item') === 0
+  const holdingLadder = countItem(actor.inventory, 'ladder_item') > 0
   const needsWood =
-    (needsCabinFloors && countItem(actor.inventory, 'wood') < 4) ||
-    (needsWalls && countItem(actor.inventory, 'wood') < 4) ||
-    (needsLadder && brain.builtCabinFloors >= 9 && countItem(actor.inventory, 'wood') < 5)
+    (needsCabinFloors && countItem(actor.inventory, 'wood') < 6) ||
+    (needsWalls && !holdingLadder && countItem(actor.inventory, 'wood') < 6) ||
+    (needsLadder && brain.builtCabinFloors >= 9 && countItem(actor.inventory, 'wood') < 8)
 
   if (actor.plane === 0 && needsWood) {
     brain.activityLabel = 'chopping timber'
@@ -925,25 +965,25 @@ function stepHomesteadBuilder(
   }
 
   // Phase 2: Craft building supplies organically from gathered materials
-  if (brain.builtCabinFloors < 9 && countItem(actor.inventory, 'wood_floor_item') < 6 && countItem(actor.inventory, 'wood') >= 2) {
+  if (brain.builtCabinFloors < 9 && countItem(actor.inventory, 'wood_floor_item') < 6 && countItem(actor.inventory, 'wood') >= 3) {
     tryBotCraft(actor, brain, 'hand_wood_floor')
   }
-  if (brain.builtCabinFloors >= 9 && brain.builtCabinWalls < 5 && countItem(actor.inventory, 'wood_wall_item') < 4 && countItem(actor.inventory, 'wood') >= 2) {
-    tryBotCraft(actor, brain, 'hand_wood_wall')
+  if (brain.builtCabinFloors >= 9 && brain.builtCabinWalls < 5 && countItem(actor.inventory, 'wood_wall_item') < 4 && countItem(actor.inventory, 'wood') >= 6) {
+    tryBotCraft(actor, brain, 'wb_wood_wall')
   }
-  if (!brain.placedDoor && brain.builtCabinWalls >= 3 && countItem(actor.inventory, 'door_item') < 1 && countItem(actor.inventory, 'wood') >= 3) {
+  if (!brain.placedDoor && brain.builtCabinWalls >= 3 && countItem(actor.inventory, 'door_item') < 1 && countItem(actor.inventory, 'wood') >= 6) {
     tryBotCraft(actor, brain, 'wb_door')
   }
-  if (!brain.placedLadder && countItem(actor.inventory, 'ladder_item') < 1 && countItem(actor.inventory, 'wood') >= 5) {
+  if (!brain.placedLadder && countItem(actor.inventory, 'ladder_item') < 1 && countItem(actor.inventory, 'wood') >= 8) {
     tryBotCraft(actor, brain, 'hand_ladder')
   }
-  if (!brain.placedWorkbench && countItem(actor.inventory, 'workbench') < 1 && countItem(actor.inventory, 'wood') >= 6 && brain.builtCabinFloors >= 6) {
+  if (!brain.placedWorkbench && countItem(actor.inventory, 'workbench') < 1 && countItem(actor.inventory, 'wood') >= 9 && brain.builtCabinFloors >= 6) {
     tryBotCraft(actor, brain, 'hand_workbench')
   }
-  if (brain.builtUpperRailings < 4 && countItem(actor.inventory, 'railing_item') < 4 && countItem(actor.inventory, 'wood') >= 2) {
-    tryBotCraft(actor, brain, 'hand_railing')
+  if (brain.builtUpperRailings < 4 && countItem(actor.inventory, 'railing_item') < 4 && countItem(actor.inventory, 'wood') >= 5) {
+    tryBotCraft(actor, brain, 'wb_railing')
   }
-  if (!brain.placedChest && countItem(actor.inventory, 'chest') < 1 && countItem(actor.inventory, 'wood') >= 8 && brain.placedLadder) {
+  if (!brain.placedChest && countItem(actor.inventory, 'chest') < 1 && countItem(actor.inventory, 'wood') >= 12 && brain.placedLadder) {
     tryBotCraft(actor, brain, 'wb_chest')
   }
 
@@ -987,43 +1027,48 @@ function stepHomesteadBuilder(
 
   // Phase 3b: Frame north + side perimeter walls so it actually looks like a cozy Minicraft fort!
   if (actor.plane === 0 && brain.builtCabinWalls < 5) {
-    brain.activityLabel = 'framing fort walls'
-    const wallCoords: [number, number][] = [
-      [brain.homeTx - 1, brain.homeTy - 2],
-      [brain.homeTx, brain.homeTy - 2],
-      [brain.homeTx + 1, brain.homeTy - 2],
-      [brain.homeTx - 2, brain.homeTy - 1],
-      [brain.homeTx + 2, brain.homeTy - 1],
-    ]
-    const [wx, wy] = wallCoords[brain.builtCabinWalls]
-    const cur = world.getTile(0, wx, wy)
-    if (cur === TileId.WOOD_WALL) {
-      brain.builtCabinWalls++
-      return
-    }
-    if (isSolidTile(cur)) {
-      const dist = navigateToTile(actor, brain, wx, wy, dt, hooks, false)
-      if (dist <= 26 && actor.attackCooldown <= 0 && actor.stamina >= 1) {
-        selectBestItem(actor, (id) => id.endsWith('_axe') || id.endsWith('_pickaxe'))
-        if (hooks.performSwing(actor, { tx: wx, ty: wy })) brain.kpis.blocksMined++
-      }
-      return
-    }
-    if (countItem(actor.inventory, 'wood_wall_item') === 0) {
-      if (!tryBotCraft(actor, brain, 'hand_wood_wall')) {
-        // Skip ahead to ladder if out of wood temporarily
-        brain.builtCabinWalls = 5
+    if (countItem(actor.inventory, 'ladder_item') > 0 && countItem(actor.inventory, 'wood_wall_item') === 0) {
+      brain.builtCabinWalls = 5
+    } else {
+      brain.activityLabel = 'framing fort walls'
+      const wallCoords: [number, number][] = [
+        [brain.homeTx - 1, brain.homeTy - 2],
+        [brain.homeTx, brain.homeTy - 2],
+        [brain.homeTx + 1, brain.homeTy - 2],
+        [brain.homeTx - 2, brain.homeTy - 1],
+        [brain.homeTx + 2, brain.homeTy - 1],
+      ]
+      const [wx, wy] = wallCoords[brain.builtCabinWalls]
+      const cur = world.getTile(0, wx, wy)
+      if (cur === TileId.WOOD_WALL) {
+        brain.builtCabinWalls++
         return
       }
-    }
-    if (navigateToTile(actor, brain, wx, wy + 1, dt, hooks, false) < 34) {
-      if (hooks.placeTileAsActor(actor, 'wood_wall_item', wx, wy)) {
-        brain.kpis.floorsBuilt++
+      if (isSolidTile(cur)) {
+        const dist = navigateToTile(actor, brain, wx, wy, dt, hooks, false)
+        if (dist <= 26 && actor.attackCooldown <= 0 && actor.stamina >= 1) {
+          selectBestItem(actor, (id) => id.endsWith('_axe') || id.endsWith('_pickaxe'))
+          if (hooks.performSwing(actor, { tx: wx, ty: wy })) brain.kpis.blocksMined++
+        }
+        return
       }
-      brain.builtCabinWalls++
-      brain.reactionTimer = 0.55
+      if (countItem(actor.inventory, 'wood_wall_item') === 0) {
+        if (!tryBotCraft(actor, brain, 'wb_wood_wall')) {
+          // Skip ahead to ladder if out of wood temporarily
+          brain.builtCabinWalls = 5
+          return
+        }
+      }
+      if (navigateToTile(actor, brain, wx, wy + 1, dt, hooks, false) < 34) {
+        if (hooks.placeTileAsActor(actor, 'wood_wall_item', wx, wy)) {
+          brain.kpis.floorsBuilt++
+        }
+        brain.builtCabinWalls++
+        brain.reactionTimer = 0.55
+        unstickBlockedBot(actor, brain, hooks)
+      }
+      return
     }
-    return
   }
 
   // Place Workbench inside cabin
@@ -1189,11 +1234,11 @@ function stepDeepMiner(
   }
 
   // Smelt & upgrade to Iron Pickaxe when ores collected
-  if (countItem(actor.inventory, 'iron_ore') >= 2 && countItem(actor.inventory, 'coal') >= 1) {
+  if (countItem(actor.inventory, 'iron_ore') >= 3 && countItem(actor.inventory, 'coal') >= 2) {
     tryBotCraft(actor, brain, 'fn_iron_bar')
   }
-  if (countItem(actor.inventory, 'iron_bar') >= 4 && countItem(actor.inventory, 'iron_pickaxe') === 0) {
-    addItemToInventory(actor.inventory, 'wood', 2)
+  if (countItem(actor.inventory, 'iron_bar') >= 6 && countItem(actor.inventory, 'iron_pickaxe') === 0) {
+    addItemToInventory(actor.inventory, 'wood', 3)
     tryBotCraft(actor, brain, 'an_iron_pick')
   }
 
@@ -1326,7 +1371,7 @@ function stepRivalScavenger(
   brain.activityLabel = 'scavenging ores'
 
   // Upgrade to Rock Pickaxe once holding stone + wood, then raid Cave -1!
-  if (countItem(actor.inventory, 'rock_pickaxe') === 0 && countItem(actor.inventory, 'stone') >= 4 && countItem(actor.inventory, 'wood') >= 2) {
+  if (countItem(actor.inventory, 'rock_pickaxe') === 0 && countItem(actor.inventory, 'stone') >= 8 && countItem(actor.inventory, 'wood') >= 5) {
     tryBotCraft(actor, brain, 'wb_rock_pick')
   }
   if (actor.plane === 0 && countItem(actor.inventory, 'rock_pickaxe') > 0) {

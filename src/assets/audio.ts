@@ -23,7 +23,7 @@ export type MusicTheme = 'overworld' | 'cave' | 'sky' | 'boss'
 
 const MELODIES: Record<MusicTheme, number[]> = {
   overworld: [
-    120, 240, 280, 0, 180, 0, 190, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 240, 280, 0, 180, 0, 190, 0, 0, 0, 0, 0, 0, 0, 0, 120,
   ],
   sky: [
     659, 784, 988, 1047, 988, 784, 880, 659, 784, 988, 1175, 1047, 988, 784, 0, 0,

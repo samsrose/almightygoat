@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { TRADER_OFFERS } from '../game/bots'
 import type { GameEngine } from '../game/engine'
 import { getItemDef } from '../game/items'
@@ -5,6 +6,7 @@ import {
   canCraft,
   countItem,
   getRecipesForStation,
+  type CraftingRecipe,
 } from '../game/recipes'
 import type { GameRenderer } from '../game/renderer'
 import { formatPlaneLabel, type FurnitureEntity, type StationType } from '../game/types'
@@ -27,6 +29,141 @@ const STATION_TABS: ReadonlyArray<{ id: StationType; label: string }> = [
   { id: 'enchanter', label: 'Enchanter' },
   { id: 'loom', label: 'Loom' },
 ]
+
+function recipeMatchesQuery(recipe: CraftingRecipe, query: string): boolean {
+  if (!query) return true
+  if (getItemDef(recipe.outputId).name.toLowerCase().includes(query)) return true
+  return recipe.ingredients.some((ing) => getItemDef(ing.id).name.toLowerCase().includes(query))
+}
+
+function CraftingPanel(props: {
+  engine: GameEngine
+  renderer: GameRenderer
+  station: StationType
+  availableStations: Set<StationType>
+  onSelectStation: (s: StationType) => void
+  onCraft: (recipeId: string) => void
+}) {
+  const { engine, renderer } = props
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const recipes = getRecipesForStation(props.station).filter((recipe) => recipeMatchesQuery(recipe, needle))
+
+  return (
+    <>
+      <input
+        className="fb-input"
+        type="search"
+        value={query}
+        placeholder="Search recipes"
+        aria-label="Search crafting recipes"
+        autoComplete="off"
+        onChange={(e) => setQuery(e.target.value)}
+        style={{ width: '100%' }}
+      />
+      <div className="fb-hscroll">
+        <FbSegmented
+          options={STATION_TABS.map((t) => ({
+            id: t.id,
+            label: t.label,
+          }))}
+          value={props.station}
+          onChange={props.onSelectStation}
+        />
+      </div>
+
+      {!props.availableStations.has(props.station) && (
+        <div style={{ fontSize: 'var(--font-size-ui)', color: 'var(--muted)' }}>
+          Stand near a {props.station} to craft these recipes
+        </div>
+      )}
+
+      <FbScrollFade style={{ maxHeight: '52vh' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingBottom: 4 }}>
+          {recipes.length === 0 && (
+            <div style={{ fontSize: 'var(--font-size-body)', color: 'var(--faint)', padding: '12px 0' }}>
+              No recipes match that search.
+            </div>
+          )}
+          {recipes.map((rec) => {
+            const outDef = getItemDef(rec.outputId)
+            const icon = renderer.getItemIconDataUrl(rec.outputId)
+            const ready =
+              props.availableStations.has(props.station) &&
+              canCraft(engine.player.inventory, rec, engine.mode === 'creative')
+            return (
+              <div key={rec.id} className="fb-row">
+                {icon && (
+                  <img
+                    src={icon}
+                    width={24}
+                    height={24}
+                    alt=""
+                    style={{ imageRendering: 'pixelated', flexShrink: 0 }}
+                  />
+                )}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 'var(--font-size-body)', fontWeight: 500 }}>
+                    {outDef.name}
+                    {rec.outputCount > 1 && (
+                      <span className="fb-mono" style={{ color: 'var(--muted)', marginLeft: 6 }}>
+                        ×{rec.outputCount}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      fontSize: 'var(--font-size-label)',
+                      color: 'var(--muted)',
+                    }}
+                  >
+                    {rec.ingredients.map((ing) => {
+                      const have = countItem(engine.player.inventory, ing.id)
+                      const enough = have >= ing.count || engine.mode === 'creative'
+                      return (
+                        <span
+                          key={ing.id}
+                          style={{ color: enough ? 'var(--brand-ink)' : 'var(--muted)' }}
+                        >
+                          {getItemDef(ing.id).name}{' '}
+                          <span className="fb-mono">
+                            {have}/{ing.count}
+                          </span>
+                        </span>
+                      )
+                    })}
+                  </div>
+                </div>
+                {ready ? (
+                  <FbButton
+                    variant="primary"
+                    size="sm"
+                    onClick={() => props.onCraft(rec.id)}
+                  >
+                    Craft
+                  </FbButton>
+                ) : (
+                  <span
+                    style={{
+                      fontSize: 'var(--font-size-label)',
+                      color: 'var(--faint)',
+                      paddingRight: 4,
+                    }}
+                  >
+                    Locked
+                  </span>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </FbScrollFade>
+    </>
+  )
+}
 
 export function GamePanels(props: {
   panel: ActivePanel
@@ -83,7 +220,7 @@ export function GamePanels(props: {
   const subtitleByPanel: Partial<Record<Exclude<ActivePanel, null>, string>> = {
     trader: 'oak_tessa',
     roster: `${engine.getOnlineRoster().filter((r) => r.kind !== 'bot').length} online`,
-    quests: 'Eight chapters, from first shelter to the Magma Wyrm',
+    quests: 'Eight chapters, from first shelter to the Dire Great Wolf',
   }
 
   return (
@@ -201,104 +338,14 @@ export function GamePanels(props: {
 
       {/* CRAFTING */}
       {panel === 'craft' && (
-        <>
-          <div className="fb-hscroll">
-            <FbSegmented
-              options={STATION_TABS.map((t) => ({
-                id: t.id,
-                label: t.label,
-              }))}
-              value={props.station}
-              onChange={props.onSelectStation}
-            />
-          </div>
-
-          {!availableStations.has(props.station) && (
-            <div style={{ fontSize: 'var(--font-size-ui)', color: 'var(--muted)' }}>
-              Stand near a {props.station} to craft these recipes
-            </div>
-          )}
-
-          <FbScrollFade style={{ maxHeight: '52vh' }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingBottom: 4 }}>
-              {getRecipesForStation(props.station).map((rec) => {
-                const outDef = getItemDef(rec.outputId)
-                const icon = renderer.getItemIconDataUrl(rec.outputId)
-                const ready =
-                  availableStations.has(props.station) &&
-                  canCraft(engine.player.inventory, rec, engine.mode === 'creative')
-                return (
-                  <div key={rec.id} className="fb-row">
-                    {icon && (
-                      <img
-                        src={icon}
-                        width={24}
-                        height={24}
-                        alt=""
-                        style={{ imageRendering: 'pixelated', flexShrink: 0 }}
-                      />
-                    )}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 'var(--font-size-body)', fontWeight: 500 }}>
-                        {outDef.name}
-                        {rec.outputCount > 1 && (
-                          <span className="fb-mono" style={{ color: 'var(--muted)', marginLeft: 6 }}>
-                            ×{rec.outputCount}
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: 8,
-                          fontSize: 'var(--font-size-label)',
-                          color: 'var(--muted)',
-                        }}
-                      >
-                        {rec.ingredients.map((ing) => {
-                          const have = countItem(engine.player.inventory, ing.id)
-                          const enough = have >= ing.count || engine.mode === 'creative'
-                          return (
-                            <span
-                              key={ing.id}
-                              style={{ color: enough ? 'var(--brand-ink)' : 'var(--muted)' }}
-                            >
-                              {getItemDef(ing.id).name}{' '}
-                              <span className="fb-mono">
-                                {have}/{ing.count}
-                              </span>
-                            </span>
-                          )
-                        })}
-                      </div>
-                    </div>
-                    {/* DESIGN.md §7: Only pressable items look like buttons */}
-                    {ready ? (
-                      <FbButton
-                        variant="primary"
-                        size="sm"
-                        onClick={() => props.onCraft(rec.id)}
-                      >
-                        Craft
-                      </FbButton>
-                    ) : (
-                      <span
-                        style={{
-                          fontSize: 'var(--font-size-label)',
-                          color: 'var(--faint)',
-                          paddingRight: 4,
-                        }}
-                      >
-                        Locked
-                      </span>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </FbScrollFade>
-        </>
+        <CraftingPanel
+          engine={engine}
+          renderer={renderer}
+          station={props.station}
+          availableStations={availableStations}
+          onSelectStation={props.onSelectStation}
+          onCraft={props.onCraft}
+        />
       )}
 
       {/* CHEST */}

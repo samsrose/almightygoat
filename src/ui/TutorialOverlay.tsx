@@ -122,15 +122,15 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     hint: (eng, touch) => {
       const stone = countItem(eng.player.inventory, 'stone')
       const wood = countItem(eng.player.inventory, 'wood')
-      if (stone >= 5 && wood >= 3) {
+      if (stone >= 8 && wood >= 5) {
         return touch
           ? 'Stand at the Workbench, tap Use and craft a Rock Pickaxe'
           : 'Use the Workbench (E) and craft a Rock Pickaxe'
       }
-      if (stone >= 5) return 'Chop 3 more Wood for the handle'
+      if (stone >= 8) return 'Chop 5 more Wood for the handle'
       return touch
-        ? 'Mine 5 Stone from the boulder south-west (hold Act)'
-        : 'Mine 5 Stone from the boulder south-west (hold Left-click)'
+        ? 'Mine 8 Stone from the boulder south-west (hold Act)'
+        : 'Mine 8 Stone from the boulder south-west (hold Left-click)'
     },
     mouseAction: 'lmb',
     mouseLabel: 'Hold Left-click',
@@ -140,17 +140,17 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       countItem(eng.player.inventory, 'iron_pickaxe') >= 1 ||
       countItem(eng.player.inventory, 'iron_bar') >= 1,
     statusText: (eng) => {
-      const stone = Math.min(5, countItem(eng.player.inventory, 'stone'))
-      const wood = Math.min(3, countItem(eng.player.inventory, 'wood'))
-      if (stone >= 5 && wood >= 3) return 'Craft at the Workbench'
-      return wood < 3 ? `Stone ${stone}/5 · Wood ${wood}/3` : `Stone ${stone}/5`
+      const stone = Math.min(8, countItem(eng.player.inventory, 'stone'))
+      const wood = Math.min(5, countItem(eng.player.inventory, 'wood'))
+      if (stone >= 8 && wood >= 5) return 'Craft at the Workbench'
+      return wood < 5 ? `Stone ${stone}/8 · Wood ${wood}/5` : `Stone ${stone}/8`
     },
     progress01: (eng) =>
       countItem(eng.player.inventory, 'rock_pickaxe') >= 1
         ? 1
-        : Math.min(0.85, countItem(eng.player.inventory, 'stone') / 5),
+        : Math.min(0.85, countItem(eng.player.inventory, 'stone') / 8),
     quickAction: (eng) =>
-      countItem(eng.player.inventory, 'stone') < 5 &&
+      countItem(eng.player.inventory, 'stone') < 8 &&
       eng.getEquippedItem(eng.player)?.id !== 'wood_pickaxe' &&
       countItem(eng.player.inventory, 'wood_pickaxe') > 0
         ? { kind: 'equip', itemId: 'wood_pickaxe', label: 'Equip Pickaxe' }
@@ -163,7 +163,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     hint: (eng, touch) => {
       const coal = countItem(eng.player.inventory, 'coal')
       const ore = countItem(eng.player.inventory, 'iron_ore')
-      if (coal >= 1 && ore >= 2) {
+      if (coal >= 2 && ore >= 3) {
         return eng.player.plane === 0
           ? 'Smelt an Iron Bar at the Furnace'
           : touch
@@ -175,19 +175,19 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
           ? 'Take the cave stairs south-east (Use)'
           : 'Take the cave stairs south-east (E)'
       }
-      return 'Mine 1 Coal and 2 Iron Ore with the Rock Pickaxe'
+      return 'Mine 2 Coal and 3 Iron Ore with the Rock Pickaxe'
     },
     mouseAction: 'lmb',
     mouseLabel: 'Mine ore',
     highlightKeys: ['wasd', 'e'],
     isDone: (eng) => countItem(eng.player.inventory, 'iron_bar') >= 1,
     statusText: (eng) =>
-      `Coal ${Math.min(1, countItem(eng.player.inventory, 'coal'))}/1 · Iron ${Math.min(2, countItem(eng.player.inventory, 'iron_ore'))}/2`,
+      `Coal ${Math.min(2, countItem(eng.player.inventory, 'coal'))}/2 · Iron ${Math.min(3, countItem(eng.player.inventory, 'iron_ore'))}/3`,
     progress01: (eng) => {
       if (countItem(eng.player.inventory, 'iron_bar') >= 1) return 1
-      const c = Math.min(1, countItem(eng.player.inventory, 'coal'))
-      const i = Math.min(2, countItem(eng.player.inventory, 'iron_ore'))
-      return (c + i) / 4
+      const c = Math.min(2, countItem(eng.player.inventory, 'coal'))
+      const i = Math.min(3, countItem(eng.player.inventory, 'iron_ore'))
+      return (c + i) / 5
     },
     quickAction: (eng) =>
       eng.getEquippedItem(eng.player)?.id !== 'rock_pickaxe' &&
@@ -218,8 +218,8 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
           : 'Select the ladder, then Right-click open grass to place it'
       }
       const wood = countItem(eng.player.inventory, 'wood')
-      if (wood < 5) return `Chop ${5 - wood} more Wood, then craft a Sky Ladder`
-      return touch ? 'Tap Craft and make a Sky Ladder (5 Wood)' : 'Press C and craft a Sky Ladder (5 Wood)'
+      if (wood < 8) return `Chop ${8 - wood} more Wood, then craft a Sky Ladder`
+      return touch ? 'Tap Craft and make a Sky Ladder (8 Wood)' : 'Press C and craft a Sky Ladder (8 Wood)'
     },
     mouseAction: 'rmb',
     mouseLabel: 'Place / Climb',
@@ -231,7 +231,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
       const place = itemPlace(eng, 'ladder_item')
       if (place === 'bag') return 'Ladder is in your Bag'
       if (place === 'hotbar') return 'Ladder ready'
-      return `Wood ${Math.min(5, countItem(eng.player.inventory, 'wood'))}/5`
+      return `Wood ${Math.min(8, countItem(eng.player.inventory, 'wood'))}/8`
     },
     progress01: (eng) =>
       eng.telemetry.highestPlaneReached >= 1
@@ -240,7 +240,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
           ? 0.75
           : countItem(eng.player.inventory, 'ladder_item') >= 1
             ? 0.5
-            : Math.min(0.4, (countItem(eng.player.inventory, 'wood') / 5) * 0.4),
+            : Math.min(0.4, (countItem(eng.player.inventory, 'wood') / 8) * 0.4),
     quickAction: (eng) => {
       if (eng.telemetry.laddersBuilt >= 1) return null
       if (itemPlace(eng, 'ladder_item')) {

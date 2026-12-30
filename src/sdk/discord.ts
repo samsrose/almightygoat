@@ -14,6 +14,8 @@ export interface DiscordIdentity {
   avatarUrl: string | null
   /** The voice/text channel the Activity was opened in. */
   channelId: string | null
+  /** The server the Activity was opened in, when Discord launched it from a guild. */
+  guildId: string | null
   /** OAuth access token: the game server checks it with Discord before making a session. */
   accessToken: string
 }
@@ -105,17 +107,26 @@ export async function signInToDiscord(
     const sdk = await withTimeout(openDiscordSdk(clientId), limits.automaticMs, 'handshake')
 
     // The first time, Discord shows a permission popup here and waits for the player.
-    const { code } = await withTimeout(
-      sdk.commands.authorize({
-        client_id: clientId,
-        response_type: 'code',
-        state: '',
-        prompt: 'none',
-        scope: ['identify'],
-      }),
-      limits.permissionMs,
-      'permission popup',
-    )
+    const authorize = (scope: Array<'identify' | 'guilds.members.read'>) =>
+      withTimeout(
+        sdk.commands.authorize({
+          client_id: clientId,
+          response_type: 'code',
+          state: '',
+          prompt: 'none',
+          scope,
+        }),
+        limits.permissionMs,
+        'permission popup',
+      )
+    let code: string
+    try {
+      ;({ code } = await authorize(['identify', 'guilds.members.read']))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : ''
+      if (/denied|timed out/i.test(message)) throw err
+      ;({ code } = await authorize(['identify']))
+    }
 
     const { accessToken, user } = await withTimeout(
       authenticateWithCode(sdk, code),
@@ -140,6 +151,7 @@ export async function signInToDiscord(
       handle,
       avatarUrl,
       channelId: sdk.channelId ?? null,
+      guildId: sdk.guildId ?? null,
       accessToken,
     }
   } catch {
@@ -148,7 +160,7 @@ export async function signInToDiscord(
 }
 
 /**
- * Connects to Discord, signs the player in with the `identify` scope and returns who they are.
+ * Connects to Discord, signs the player in and returns who they are.
  * Resolves to null outside Discord, when VITE_DISCORD_CLIENT_ID is missing, on any failure,
  * or when a step passes its limit in SIGN_IN_LIMITS (the permission popup gets much longer).
  * Set the Client ID in `.env` (see `.env.example`).

@@ -218,6 +218,8 @@ class PlayerAccount {
   private async mintSession(
     opts: {
       discordAccessToken?: string
+      /** Guild the Activity was opened in, so the server can read the server profile name. */
+      discordGuildId?: string | null
       /** Existing session token to renew (Discord website sign-in). */
       sessionToken?: string
       /** Carry the stored guest's progress into the account (default true). */
@@ -236,6 +238,7 @@ class PlayerAccount {
         },
         body: JSON.stringify({
           discordAccessToken: opts.discordAccessToken,
+          discordGuildId: opts.discordGuildId ?? undefined,
           handle,
           displayName,
           // First signed-in play on a browser that played as a guest: carry that progress over.
@@ -273,10 +276,13 @@ class PlayerAccount {
    * Signs in with a Discord Activity access token. The server checks the token with
    * Discord and takes the player id, handle and game name from the Discord account.
    */
-  async signInWithDiscord(accessToken: string): Promise<boolean> {
+  async signInWithDiscord(accessToken: string, guildId?: string | null): Promise<boolean> {
     await this.init()
     if (this.state.player.authenticated) return false
-    return (await this.mintSession({ discordAccessToken: accessToken })) && this.isDiscordAccount()
+    return (
+      (await this.mintSession({ discordAccessToken: accessToken, discordGuildId: guildId })) &&
+      this.isDiscordAccount()
+    )
   }
 
   /**
