@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import { Play, Users } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Pencil, Pickaxe, Play, Swords, Tag, Trophy, Users } from 'lucide-react'
 import type { PlayerProfile, WorldSummary } from '../game/profile'
 import { formatPlaneLabel, type GameMode, type PlaneId } from '../game/types'
 import { Leaderboards } from './Leaderboards'
 import { FbButton, FbSegmented } from './primitives'
+import { TitleBackdrop } from './TitleBackdrop'
 
 function randomRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -18,10 +19,10 @@ function describeWorld(w: WorldSummary | undefined): string | null {
   return parts.join(' · ')
 }
 
-const MODES: ReadonlyArray<{ id: Exclude<GameMode, 'tutorial'>; label: string }> = [
-  { id: 'survival', label: 'Survival' },
-  { id: 'creative', label: 'Creative' },
-  { id: 'score_rush', label: 'Score Rush' },
+const MODES: ReadonlyArray<{ id: Exclude<GameMode, 'tutorial'>; label: string; icon: ReactNode }> = [
+  { id: 'survival', label: 'Survival', icon: <Swords size={14} /> },
+  { id: 'creative', label: 'Creative', icon: <Pickaxe size={14} /> },
+  { id: 'score_rush', label: 'Score Rush', icon: <Trophy size={14} /> },
 ]
 
 export function TitleOverlay(props: {
@@ -88,9 +89,11 @@ export function TitleOverlay(props: {
   const hasCode = joinCode.trim().length >= 4
   const publicWorld = soloMode === 'score_rush' ? undefined : props.profile.worlds[`${soloMode}.world-main`]
   const busy = props.loadingSlot !== null
+  const progress = describeWorld(publicWorld)
 
   return (
     <div className="mb-title-screen">
+      <TitleBackdrop />
       <header className="mb-lockup">
         <h1 className="mb-logo" aria-label="Adventures of the Almighty">
           <span className="mb-logo-edge" aria-hidden="true">
@@ -108,66 +111,47 @@ export function TitleOverlay(props: {
 
       <div className="mb-home-grid">
         <div className="fb-dialog mb-home-card">
-          <div className="mb-card-top">
-            <div style={{ flex: 1 }} />
-            <p className="mb-blurb">
+          <p className="mb-blurb">
             Welcome to the Goat World. Join the public realm, or make a private room and send
             the code to friends to play together.
           </p>
-          </div>
           <div className="fb-divider" />
-            {/* <FbButton
-              variant="secondary"
-              size="sm"
-              iconOnly
-              onClick={props.onToggleTheme}
-              title={props.theme === 'dark' ? 'Meadow theme' : 'Forest theme'}
-            >
-              {props.theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-            </FbButton>
-            <FbButton
-              variant="secondary"
-              size="sm"
-              iconOnly
-              onClick={props.onRequestFullscreen}
-              title="Fullscreen"
-            >
-              <Maximize2 size={14} />
-            </FbButton> */}
-          
-
-          
 
           <FbSegmented options={MODES} value={soloMode} onChange={setSoloMode} fullWidth />
           <FbButton variant="primary" size="lg" style={{ width: '100%' }} onClick={handlePlayPublic} disabled={busy}>
             <Play size={16} fill="currentColor" />
             <span>{busy ? 'Loading…' : 'Join Public Realm'}</span>
           </FbButton>
-          {describeWorld(publicWorld) && (
-            <div className="mb-world-line">Your realm progress · {describeWorld(publicWorld)}</div>
+          {progress && (
+            <div className="mb-world-line">
+              <span aria-hidden="true">✦</span>
+              <span>Your realm progress · {progress}</span>
+              <span aria-hidden="true">✦</span>
+            </div>
           )}
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input
-              className="fb-input lg fb-mono"
-              style={{ width: 120, minWidth: 0, textTransform: 'uppercase' }}
-              placeholder="Room code"
-              aria-label="Room code"
-              maxLength={6}
-              value={joinCode}
-              onChange={(e) => {
-                joinTouched.current = true
-                setJoinCode(e.target.value.toUpperCase())
-              }}
-            />
+          <div className="mb-room-row">
+            <label className="mb-room-code">
+              <Tag size={14} aria-hidden="true" />
+              <input
+                className="fb-input lg fb-mono"
+                placeholder="Room code"
+                aria-label="Room code"
+                maxLength={6}
+                value={joinCode}
+                onChange={(e) => {
+                  joinTouched.current = true
+                  setJoinCode(e.target.value.toUpperCase())
+                }}
+              />
+            </label>
             <FbButton variant="secondary" size="lg" style={{ flex: 1, minWidth: 0 }} onClick={handleJoinPrivate} disabled={busy}>
               <Users size={15} />
               <span>{hasCode ? `Join ${joinCode.trim()}` : 'Create Private Room'}</span>
             </FbButton>
           </div>
 
-          <div className="fb-divider" />
           <div className="mb-name-row">
-            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="mb-name-label">
               {props.avatarUrl && (
                 <img
                   src={props.avatarUrl}
@@ -180,30 +164,32 @@ export function TitleOverlay(props: {
               Your name
               {props.nameFromDiscord && <span className="mb-you-tag">Discord</span>}
             </span>
-            <input
-              readOnly={nameLocked}
-              title={props.nameFromDiscord ? 'Your Discord name' : undefined}
-              className="fb-input sm"
-              style={{ width: 190, minWidth: 0 }}
-              value={nameLocked ? props.playerName : editingName}
-              aria-label="Your name"
-              maxLength={18}
-              onChange={(e) => setEditingName(e.target.value)}
-              onFocus={() => {
-                nameFocused.current = true
-              }}
-              onBlur={() => {
-                nameFocused.current = false
-                if (editingName.trim() && editingName.trim() !== props.playerName) {
-                  props.onChangeName(editingName)
-                } else {
-                  setEditingName(props.playerName)
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-              }}
-            />
+            <label className="mb-name-field">
+              <input
+                readOnly={nameLocked}
+                title={props.nameFromDiscord ? 'Your Discord name' : undefined}
+                className="fb-input sm"
+                value={nameLocked ? props.playerName : editingName}
+                aria-label="Your name"
+                maxLength={18}
+                onChange={(e) => setEditingName(e.target.value)}
+                onFocus={() => {
+                  nameFocused.current = true
+                }}
+                onBlur={() => {
+                  nameFocused.current = false
+                  if (editingName.trim() && editingName.trim() !== props.playerName) {
+                    props.onChangeName(editingName)
+                  } else {
+                    setEditingName(props.playerName)
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                }}
+              />
+              {!nameLocked && <Pencil size={13} aria-hidden="true" />}
+            </label>
           </div>
           {props.discordLoginUrl && !nameLocked && (
             <a className="mb-link-button" href={props.discordLoginUrl}>

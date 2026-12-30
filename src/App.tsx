@@ -61,7 +61,7 @@ export function App() {
   const [feedback, setFeedback] = useState<FeedbackPrompt | null>(null)
   const [isTouch, setIsTouch] = useState(false)
   const [tutorialVisible, setTutorialVisible] = useState<boolean>(true)
-  // Forest (dark) by default, Meadow (light) on toggle; saved with the player's settings.
+  // Dusk (dark) by default, Dawn (light) on toggle; saved with the player's settings.
   const [theme, setTheme] = useState<'dark' | 'light'>(() => progress.profile.settings.theme)
 
   const startedRef = useRef(started)

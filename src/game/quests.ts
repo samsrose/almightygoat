@@ -53,9 +53,9 @@ export function createInitialQuests(): QuestChapter[] {
     {
       id: 'ch5_gem_tools',
       index: 5,
-      title: 'Forge gem tools',
-      summary: 'Brave the lava rivers of Depths -3 to mine purple gems and forge a gem tool.',
-      objective: 'Craft any gem tool or armor at an anvil',
+      title: 'Forge Almighty tools',
+      summary: 'Brave the lava rivers of Depths -3 to mine Almighty crystals and forge an Almighty tool.',
+      objective: 'Craft any Almighty tool or armor at an anvil',
       rewardScore: 460,
       rewardItem: { id: 'potion_lava', count: 2 },
       completed: false,

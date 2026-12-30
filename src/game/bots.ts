@@ -137,7 +137,7 @@ export const TRADER_OFFERS: TraderOffer[] = [
   { id: 'tr_light_pot', costItem: 'stone', costCount: 6, giveItem: 'potion_light', giveCount: 2, label: '6 Stone → 2 Light Potions' },
   { id: 'tr_iron', costItem: 'wood', costCount: 10, giveItem: 'iron_bar', giveCount: 3, label: '10 Wood → 3 Iron Bars' },
   { id: 'tr_boat', costItem: 'stone', costCount: 6, giveItem: 'boat_item', giveCount: 1, label: '6 Stone → 1 Boat' },
-  { id: 'tr_gem', costItem: 'gold_bar', costCount: 3, giveItem: 'gem', giveCount: 2, label: '3 Gold Bars → 2 Gems' },
+  { id: 'tr_gem', costItem: 'gold_bar', costCount: 3, giveItem: 'gem', giveCount: 2, label: '3 Gold Bars → 2 Almighty' },
 ]
 
 const BOT_CHAT_LINES: Record<BotRole, string[]> = {

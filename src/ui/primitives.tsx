@@ -153,7 +153,7 @@ export function FbModal(props: {
             justifyContent: 'space-between',
             gap: 12,
             paddingBottom: 8,
-            borderBottom: '2px solid var(--mc-bevel-lo)',
+            borderBottom: '2px solid var(--divider)',
           }}
         >
           <div style={{ minWidth: 0 }}>

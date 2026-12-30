@@ -208,7 +208,7 @@ function oauthMessagePage(page: {
   const links = page.origin
     ? `${page.retry ? `<p><a href="${page.origin}/api/discord/login">Try Discord sign-in again</a></p>` : ''}<p><a href="${page.origin}/">Back to the game</a></p>`
     : ''
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${page.title}</title><style>body{font-family:system-ui,sans-serif;background:#141a12;color:#e8f0dd;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}a{color:#ffe156}main{max-width:460px;text-align:center;line-height:1.5}</style></head><body><main><h1>${page.title}</h1><p>${page.message}</p>${links}</main></body></html>`
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${page.title}</title><style>body{font-family:system-ui,sans-serif;background:#1a0b2e;color:#f8e7ff;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}a{color:#f0abfc}main{max-width:460px;text-align:center;line-height:1.5}</style></head><body><main><h1>${page.title}</h1><p>${page.message}</p>${links}</main></body></html>`
   const headers = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',

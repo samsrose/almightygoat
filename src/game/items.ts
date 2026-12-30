@@ -49,7 +49,7 @@ const TIER_STATS: Record<
   rock: { label: 'Rock', dmg: 4, mine: 3, dur: 75, stam: 1 },
   iron: { label: 'Iron', dmg: 6, mine: 5, dur: 120, stam: 1 },
   gold: { label: 'Gold', dmg: 8, mine: 6, dur: 110, stam: 1 },
-  gem: { label: 'Gem', dmg: 11, mine: 9, dur: 190, stam: 1 },
+  gem: { label: 'Almighty', dmg: 11, mine: 9, dur: 190, stam: 1 },
   obsidian: { label: 'Obsidian', dmg: 14, mine: 12, dur: 280, stam: 1 },
   starsteel: { label: 'Starsteel', dmg: 19, mine: 16, dur: 420, stam: 1 },
 }
@@ -191,7 +191,7 @@ const SPECIAL_ITEMS: ItemDef[] = [
   { id: 'gold_ore', name: 'Gold Ore', category: 'resource', stackable: true, description: 'Mined in Cave -2.' },
   { id: 'gold_bar', name: 'Gold Bar', category: 'resource', stackable: true, description: 'Gleaming gold ingot.' },
   { id: 'lapis', name: 'Lapis', category: 'resource', stackable: true, description: 'Mystic blue stone for potions & enchanting.' },
-  { id: 'gem', name: 'Gem', category: 'resource', stackable: true, description: 'Rare purple crystal from Depths -3.' },
+  { id: 'gem', name: 'Almighty', category: 'resource', stackable: true, description: 'Rare purple crystal from Depths -3.' },
   { id: 'obsidian_shard', name: 'Obsidian Shard', category: 'resource', stackable: true, description: 'Forged from Dungeon -4 obsidian veins.' },
   { id: 'mythril_bar', name: 'Mythril Bar', category: 'resource', stackable: true, description: 'Endgame abyssal metal.' },
   { id: 'starsteel_bar', name: 'Starsteel Bar', category: 'resource', stackable: true, description: 'Supreme radiant alloy from Abyss -5.' },
@@ -220,7 +220,7 @@ const SPECIAL_ITEMS: ItemDef[] = [
   { id: 'snake_armor', name: 'Snake Armor', category: 'armor', stackable: false, description: 'Reduces incoming damage by 28%.', armorTier: 'snake', armorDefense: 0.28, armorColor: '#39994e' },
   { id: 'iron_armor', name: 'Iron Armor', category: 'armor', stackable: false, description: 'Reduces incoming damage by 38%.', armorTier: 'iron', armorDefense: 0.38, armorColor: '#bcc4cf' },
   { id: 'gold_armor', name: 'Gold Armor', category: 'armor', stackable: false, description: 'Reduces incoming damage by 46%.', armorTier: 'gold', armorDefense: 0.46, armorColor: '#f5cc38' },
-  { id: 'gem_armor', name: 'Gem Armor', category: 'armor', stackable: false, description: 'Reduces incoming damage by 58%.', armorTier: 'gem', armorDefense: 0.58, armorColor: '#be4af5' },
+  { id: 'gem_armor', name: 'Almighty Armor', category: 'armor', stackable: false, description: 'Reduces incoming damage by 58%.', armorTier: 'gem', armorDefense: 0.58, armorColor: '#be4af5' },
   { id: 'obsidian_armor', name: 'Obsidian Armor', category: 'armor', stackable: false, description: 'Reduces incoming damage by 70%.', armorTier: 'obsidian', armorDefense: 0.7, armorColor: '#5c338f' },
 
   // Potions
@@ -248,7 +248,7 @@ const SPECIAL_ITEMS: ItemDef[] = [
   { id: 'workbench', name: 'Workbench', category: 'furniture', stackable: true, description: 'Unlocks tools, ladders, floors, boats & stations.', placesFurniture: 'workbench' },
   { id: 'furnace', name: 'Furnace', category: 'furniture', stackable: true, description: 'Smelts Iron, Gold, Obsidian, Mythril & Starsteel bars.', placesFurniture: 'furnace' },
   { id: 'oven', name: 'Oven', category: 'furniture', stackable: true, description: 'Bakes Bread, Apple Pies & Roast Steak.', placesFurniture: 'oven' },
-  { id: 'anvil', name: 'Anvil', category: 'furniture', stackable: true, description: 'Forges Iron, Gold, Gem, Obsidian & Starsteel gear + Armor.', placesFurniture: 'anvil' },
+  { id: 'anvil', name: 'Anvil', category: 'furniture', stackable: true, description: 'Forges Iron, Gold, Almighty, Obsidian & Starsteel gear + Armor.', placesFurniture: 'anvil' },
   { id: 'enchanter', name: 'Enchanter Bench', category: 'furniture', stackable: true, description: 'Brews Potions & crafts Turret Totems and Air Totems.', placesFurniture: 'enchanter' },
   { id: 'loom', name: 'Loom', category: 'furniture', stackable: true, description: 'Weaves Cloth, Beds, String & Leather gear.', placesFurniture: 'loom' },
   { id: 'chest', name: 'Chest', category: 'furniture', stackable: true, description: 'Persistent shared or locked item storage.', placesFurniture: 'chest' },

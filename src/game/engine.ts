@@ -1311,7 +1311,7 @@ export class GameEngine {
       if (this.mode !== 'creative' && toolTier < mineInfo.minTier) {
         if (seat) {
           this.sound(actor, 'mine')
-          const tierNames = ['Hand', 'Wood', 'Rock', 'Iron', 'Gold', 'Gem', 'Obsidian']
+          const tierNames = ['Hand', 'Wood', 'Rock', 'Iron', 'Gold', 'Almighty', 'Obsidian']
           const needed = tierNames[mineInfo.minTier] ?? `Tier ${mineInfo.minTier}`
           this.popup(actor, tx * 16 + 8, ty * 16, `Need ${needed} Pickaxe`, '#ff9c9c')
         }
@@ -1470,7 +1470,7 @@ export class GameEngine {
     const tileDist = Math.hypot(tx - ownTx, ty - ownTy)
     if (tileDist > 2.25 || !this.hasClearLineToTile(actor, tx, ty)) {
       if (seat && tile === TileId.STAIRS_UP && actor.plane === 0) {
-        this.toast(actor, 'Sky Arena is sealed by Hard Rock — mine through with a Gem Pickaxe.')
+        this.toast(actor, 'Sky Arena is sealed by Hard Rock — mine through with an Almighty Pickaxe.')
       }
       return false
     }
@@ -1485,7 +1485,7 @@ export class GameEngine {
           !isSolidTile(this.world.getTile(0, tx, ty - 1))
         if (manhattan > 1 || !hasOpenEntry) {
           if (seat) {
-            this.toast(actor, 'Sky Arena is sealed by Hard Rock — forge a Gem Pickaxe in Depths -3.')
+            this.toast(actor, 'Sky Arena is sealed by Hard Rock — forge an Almighty Pickaxe in Depths -3.')
           }
           return false
         }
