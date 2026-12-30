@@ -86,7 +86,7 @@ describe('leaderboard submissions', () => {
       expect(res.status).toBe(200)
     }
     const depth = await call('GET', '/api/leaderboard?board=depth', { token: a.token })
-    expect(depth.json.entries).toEqual([{ rank: 1, handle: 'Bounds', score: 5, isYou: true }])
+    expect(depth.json.entries).toEqual([{ rank: 1, handle: 'Bounds', displayName: 'Bounds', score: 5, isYou: true }])
   })
 
   test("keeps each player's best and ranks players against each other", async () => {
@@ -104,14 +104,41 @@ describe('leaderboard submissions', () => {
 
     const board = await call('GET', '/api/leaderboard?board=global', { token: b.token })
     expect(board.json.entries).toEqual([
-      { rank: 1, handle: 'HostA', score: 900, isYou: false },
-      { rank: 2, handle: 'GuestB', score: 650, isYou: true },
+      { rank: 1, handle: 'HostA', displayName: 'HostA', score: 900, isYou: false },
+      { rank: 2, handle: 'GuestB', displayName: 'GuestB', score: 650, isYou: true },
     ])
     expect(board.json.self).toEqual({ rank: 2, score: 650 })
 
     const anonymous = await call('GET', '/api/leaderboard?board=global')
     expect(anonymous.json.entries.map((e: { handle: string }) => e.handle)).toEqual(['HostA', 'GuestB'])
     expect(anonymous.json.self).toBeNull()
+  })
+
+  test('returns at most 10 names even when a larger limit is requested', async () => {
+    const { call, guest } = setup()
+    for (let i = 1; i <= 12; i++) {
+      const player = await guest(`Rank${String(i).padStart(2, '0')}`)
+      const posted = await call('POST', '/api/leaderboard', {
+        token: player.token,
+        body: { board: 'global', score: i * 10 },
+      })
+      expect(posted.status).toBe(200)
+    }
+    const board = await call('GET', '/api/leaderboard?board=global&limit=50')
+    expect(board.status).toBe(200)
+    expect(board.json.entries).toHaveLength(10)
+    expect(board.json.entries.map((e: { handle: string }) => e.handle)).toEqual([
+      'Rank12',
+      'Rank11',
+      'Rank10',
+      'Rank09',
+      'Rank08',
+      'Rank07',
+      'Rank06',
+      'Rank05',
+      'Rank04',
+      'Rank03',
+    ])
   })
 
   test('rate limits a flood of submissions', async () => {

@@ -20,8 +20,8 @@ describe('Headless Multi-Bot Survival Simulation', () => {
     const eng = new GameEngine({ seed: 'bot-sim-1', includeBots: true })
     expect(eng.bots.length).toBe(6)
 
-    // Run 95 seconds of headless 20 Hz simulation (1,900 ticks!)
-    for (let i = 0; i < 1900; i++) {
+    // Run 140 seconds of headless 20 Hz simulation so builders can gather the higher recipe costs.
+    for (let i = 0; i < 2800; i++) {
       eng.step(0.05, IDLE)
     }
 
@@ -169,8 +169,8 @@ describe('Headless Multi-Bot Survival Simulation', () => {
     expect(getActiveTutorialStep(eng).step?.id).toBe('mine_stone')
 
     // Step 4: Left-click Workbench opens station & crafting Rock Pickaxe completes step
-    addItemToInventory(eng.player.inventory, 'wood', 4)
-    addItemToInventory(eng.player.inventory, 'stone', 5)
+    addItemToInventory(eng.player.inventory, 'wood', 5)
+    addItemToInventory(eng.player.inventory, 'stone', 8)
     const wb = eng.world.furniture.find((f) => f.plane === 0 && f.type === 'workbench')!
     eng.player.x = (wb.tx - 1) * 16 + 8
     eng.player.y = wb.ty * 16 + 8
@@ -185,15 +185,15 @@ describe('Headless Multi-Bot Survival Simulation', () => {
     eng.player.y = cs.ty * 16 + 8
     expect(eng.handleWorldClick(cs.tx, cs.ty, 'right')).toBe(true)
     expect(eng.player.plane).toBe(-1)
-    addItemToInventory(eng.player.inventory, 'coal', 1)
-    addItemToInventory(eng.player.inventory, 'iron_ore', 2)
+    addItemToInventory(eng.player.inventory, 'coal', 2)
+    addItemToInventory(eng.player.inventory, 'iron_ore', 3)
     expect(eng.craftForPlayer('fn_iron_bar')).toBe(true)
     expect(getActiveTutorialStep(eng).step?.id).toBe('climb_roof')
 
     // Step 6: ascend to Surface, craft & place Skyward Ladder, climb to Roof +1
     expect(eng.handleWorldClick(cs.tx, cs.ty, 'right')).toBe(true)
     expect(eng.player.plane).toBe(0)
-    addItemToInventory(eng.player.inventory, 'wood', 6)
+    addItemToInventory(eng.player.inventory, 'wood', 8)
     expect(eng.craftForPlayer('hand_ladder')).toBe(true)
     const ladTx = cs.tx - 2
     const ladTy = cs.ty

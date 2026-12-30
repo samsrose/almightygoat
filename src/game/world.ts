@@ -88,37 +88,37 @@ export function getTileMineInfo(tile: TileId, plane: PlaneId): TileMineInfo | nu
 
   switch (tile) {
     case TileId.TREE_OAK:
-      return { hp: 8, toolPreferred: 'axe', minTier: 0, dropId: 'wood', dropCount: 3, bonusDropId: 'apple', bonusChance: 0.35, becomes: TileId.GRASS, score: 8 }
+      return { hp: 8, toolPreferred: 'axe', minTier: 0, dropId: 'wood', dropCount: 2, bonusDropId: 'apple', bonusChance: 0.18, becomes: TileId.GRASS, score: 8 }
     case TileId.TREE_PINE:
-      return { hp: 9, toolPreferred: 'axe', minTier: 0, dropId: 'wood', dropCount: 4, becomes: TileId.GRASS, score: 9 }
+      return { hp: 9, toolPreferred: 'axe', minTier: 0, dropId: 'wood', dropCount: 2, becomes: TileId.GRASS, score: 9 }
     case TileId.CACTUS:
       return { hp: 6, toolPreferred: 'axe', minTier: 0, dropId: 'apple', dropCount: 1, becomes: TileId.SAND, score: 6 }
     case TileId.FLOWER:
       return { hp: 2, toolPreferred: 'any', minTier: 0, dropId: 'wheat', dropCount: 1, becomes: TileId.GRASS, score: 3 }
     case TileId.WHEAT_3:
-      return { hp: 2, toolPreferred: 'any', minTier: 0, dropId: 'wheat', dropCount: 3, becomes: TileId.FARMLAND, score: 10 }
+      return { hp: 2, toolPreferred: 'any', minTier: 0, dropId: 'wheat', dropCount: 2, becomes: TileId.FARMLAND, score: 10 }
     case TileId.ROCK:
-      return { hp: 10, toolPreferred: 'pickaxe', minTier: 0, dropId: 'stone', dropCount: 3, becomes: ground === TileId.GRASS ? TileId.DIRT : ground, score: 10 }
+      return { hp: 10, toolPreferred: 'pickaxe', minTier: 0, dropId: 'stone', dropCount: 2, becomes: ground === TileId.GRASS ? TileId.DIRT : ground, score: 10 }
     case TileId.HARD_ROCK:
-      return { hp: 26, toolPreferred: 'pickaxe', minTier: 4, dropId: 'stone', dropCount: 4, becomes: ground, score: 25 }
+      return { hp: 26, toolPreferred: 'pickaxe', minTier: 4, dropId: 'stone', dropCount: 2, becomes: ground, score: 25 }
     case TileId.COAL_ORE:
-      return { hp: 12, toolPreferred: 'pickaxe', minTier: 1, dropId: 'coal', dropCount: 3, becomes: TileId.CAVE_FLOOR, score: 15 }
+      return { hp: 12, toolPreferred: 'pickaxe', minTier: 1, dropId: 'coal', dropCount: 2, becomes: TileId.CAVE_FLOOR, score: 15 }
     case TileId.IRON_ORE:
-      return { hp: 16, toolPreferred: 'pickaxe', minTier: 2, dropId: 'iron_ore', dropCount: 2, becomes: TileId.CAVE_FLOOR, score: 24 }
+      return { hp: 16, toolPreferred: 'pickaxe', minTier: 2, dropId: 'iron_ore', dropCount: 1, becomes: TileId.CAVE_FLOOR, score: 24 }
     case TileId.GOLD_ORE:
-      return { hp: 22, toolPreferred: 'pickaxe', minTier: 3, dropId: 'gold_ore', dropCount: 2, becomes: TileId.CAVE_FLOOR, score: 36 }
+      return { hp: 22, toolPreferred: 'pickaxe', minTier: 3, dropId: 'gold_ore', dropCount: 1, becomes: TileId.CAVE_FLOOR, score: 36 }
     case TileId.LAPIS_ORE:
-      return { hp: 20, toolPreferred: 'pickaxe', minTier: 3, dropId: 'lapis', dropCount: 3, becomes: TileId.CAVE_FLOOR, score: 32 }
+      return { hp: 20, toolPreferred: 'pickaxe', minTier: 3, dropId: 'lapis', dropCount: 1, becomes: TileId.CAVE_FLOOR, score: 32 }
     case TileId.GEM_ORE:
-      return { hp: 28, toolPreferred: 'pickaxe', minTier: 4, dropId: 'gem', dropCount: 2, becomes: TileId.CAVE_FLOOR, score: 55 }
+      return { hp: 28, toolPreferred: 'pickaxe', minTier: 4, dropId: 'gem', dropCount: 1, becomes: TileId.CAVE_FLOOR, score: 55 }
     case TileId.OBSIDIAN_ORE:
-      return { hp: 36, toolPreferred: 'pickaxe', minTier: 5, dropId: 'obsidian_shard', dropCount: 2, becomes: TileId.DUNGEON_FLOOR, score: 80 }
+      return { hp: 36, toolPreferred: 'pickaxe', minTier: 5, dropId: 'obsidian_shard', dropCount: 1, becomes: TileId.DUNGEON_FLOOR, score: 80 }
     case TileId.MYTHRIL_ORE:
       return { hp: 42, toolPreferred: 'pickaxe', minTier: 5, dropId: 'mythril_bar', dropCount: 1, becomes: TileId.ABYSS_FLOOR, score: 100 }
     case TileId.STARSTEEL_ORE:
       return { hp: 50, toolPreferred: 'pickaxe', minTier: 6, dropId: 'starsteel_bar', dropCount: 1, becomes: TileId.ABYSS_FLOOR, score: 140 }
     case TileId.THUNDER_CRYSTAL:
-      return { hp: 28, toolPreferred: 'pickaxe', minTier: 4, dropId: 'thunder_crystal', dropCount: 2, becomes: TileId.CLOUD, score: 75 }
+      return { hp: 28, toolPreferred: 'pickaxe', minTier: 4, dropId: 'thunder_crystal', dropCount: 1, becomes: TileId.CLOUD, score: 75 }
     case TileId.CLOUD_WALL:
       return { hp: 10, toolPreferred: 'pickaxe', minTier: 1, dropId: 'cloth', dropCount: 1, becomes: TileId.CLOUD, score: 12 }
     case TileId.WOOD_WALL:

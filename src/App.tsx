@@ -145,7 +145,7 @@ export function App() {
         if (isInDiscordActivity()) setDiscordStatus('failed')
         return
       }
-      const ok = await playerAccount.signInWithDiscord(du.accessToken)
+      const ok = await playerAccount.signInWithDiscord(du.accessToken, du.guildId)
       if (!ok) {
         setDiscordStatus('failed')
         return

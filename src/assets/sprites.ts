@@ -1257,7 +1257,7 @@ function createBossSprite(kind: BossKind): SpriteCanvas | null {
   const P = PALETTE
 
   if (kind === 'air_wizard') {
-    // Classic Minicraft Air Wizard — floating robed storm sorcerer with golden crown & wind aura!
+    // Arch Mage — floating robed storm sorcerer with golden crown & wind aura!
     px(ctx, 8, 2, 16, 4, P.outline)
     px(ctx, 10, 3, 12, 2, P.gold)
     px(ctx, 14, 1, 4, 3, '#7ce8ff')
