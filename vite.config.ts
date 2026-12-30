@@ -7,8 +7,29 @@ export const DEV_SERVER_PORT = 5190
 
 const gameServer = `http://127.0.0.1:${DEV_SERVER_PORT}`
 
-export default defineConfig({
-  plugins: [react()],
+export default defineConfig(({ mode }) => ({
+  plugins: [
+    react(),
+    {
+      name: 'simpleanalytics',
+      transformIndexHtml(html) {
+        const file = mode === 'development' ? 'latest.dev.js' : 'latest.js'
+        return {
+          html,
+          tags: [
+            {
+              tag: 'script',
+              attrs: {
+                async: true,
+                src: `https://scripts.simpleanalyticscdn.com/${file}`,
+              },
+              injectTo: 'head',
+            },
+          ],
+        }
+      },
+    },
+  ],
   server: {
     host: '127.0.0.1',
     port: DEV_PAGE_PORT,
@@ -34,4 +55,4 @@ export default defineConfig({
     },
   },
   build: { outDir: 'dist/client', emptyOutDir: true, chunkSizeWarningLimit: 900 },
-})
+}))
