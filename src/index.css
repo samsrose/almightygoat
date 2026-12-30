@@ -108,6 +108,9 @@
 
   --focus-ring: #ffe156;
   --hotbar-slot: min(46px, calc((100vw - 34px) / 9));
+  --cursor-arrow: url('/cursors/arrow.png') 0 0, auto;
+  --cursor-hand: url('/cursors/hand.png') 11 1, pointer;
+  --cursor-text: url('/cursors/text.png') 9 15, text;
 }
 
 :root[data-theme='light'] {
@@ -166,11 +169,37 @@ body,
   user-select: none;
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
+  cursor: var(--cursor-arrow);
 }
 
 canvas {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
+  cursor: var(--cursor-arrow);
+}
+
+a,
+button,
+summary,
+label,
+select,
+[role='button'],
+[role='tab'],
+[role='option'],
+[role='switch'] {
+  cursor: var(--cursor-hand);
+}
+
+input,
+textarea,
+[contenteditable='true'] {
+  cursor: var(--cursor-text);
+}
+
+button:disabled,
+.mc-slot:disabled,
+.mc-hotbar-slot:disabled {
+  cursor: var(--cursor-arrow);
 }
 
 .fb-mono {
@@ -292,7 +321,7 @@ canvas {
   font-weight: 750;
   text-shadow: 0 1.5px 0 #3b0764;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: var(--cursor-hand);
   box-shadow:
     inset 0 2px 0 rgba(255, 255, 255, 0.22),
     inset 0 -3px 0 #3b0764,
@@ -348,7 +377,7 @@ canvas {
   font-weight: 800;
   line-height: 1;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: var(--cursor-hand);
 }
 
 .fb-btn.sm {
@@ -436,7 +465,7 @@ canvas {
 
 .fb-btn:disabled {
   opacity: 0.55;
-  cursor: default;
+  cursor: var(--cursor-arrow);
 }
 
 /* ---------- Text input ---------- */
@@ -500,7 +529,7 @@ canvas {
   font-size: var(--font-size-ui);
   font-weight: 750;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: var(--cursor-hand);
 }
 
 .fb-segmented-btn > span {
@@ -539,7 +568,7 @@ canvas {
   font-family: inherit;
   font-size: var(--font-size-label);
   font-weight: 800;
-  cursor: pointer;
+  cursor: var(--cursor-hand);
   box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.25);
 }
 
@@ -581,7 +610,7 @@ canvas {
   border-radius: var(--r-sm);
   background: var(--mc-slot);
   box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.2);
-  cursor: pointer;
+  cursor: var(--cursor-hand);
 }
 
 .mc-slot:hover:not(:disabled) {
@@ -643,7 +672,7 @@ canvas {
   width: 100%;
   text-align: left;
   font-family: inherit;
-  cursor: pointer;
+  cursor: var(--cursor-hand);
 }
 
 .fb-row.interactive:hover {
@@ -712,7 +741,7 @@ canvas {
   border-radius: 8px;
   background: rgba(88, 28, 135, 0.55);
   color: #ffffff;
-  cursor: pointer;
+  cursor: var(--cursor-hand);
   box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.3);
 }
 
@@ -1266,7 +1295,7 @@ canvas {
   font-size: var(--font-size-label);
   font-weight: 700;
   text-decoration: underline;
-  cursor: pointer;
+  cursor: var(--cursor-hand);
 }
 
 /* ---------- Leaderboards ---------- */

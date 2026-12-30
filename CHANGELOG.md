@@ -15,6 +15,7 @@ The live game is the build on `main`.
 - Hovering an item in the bag or hotbar shows a tooltip with its name, description, and stats.
 - Press B to open or close the backpack. I and Tab still work too.
 - When all five hunger icons are full, health regenerates 0.5 HP every second.
+- Custom gold and purple pixel cursors for the pointer, buttons, and text fields.
 
 ### Changed
 

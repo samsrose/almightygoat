@@ -119,7 +119,7 @@ export function FeedbackModal(props: {
                   key={t.id}
                   type="button"
                   className={`fb-badge ${active ? 'accent' : ''}`}
-                  style={{ border: 0, cursor: 'pointer', fontFamily: 'inherit' }}
+                  style={{ border: 0, cursor: 'var(--cursor-hand)', fontFamily: 'inherit' }}
                   onClick={() => toggleTag(t.id)}
                 >
                   {t.label}
