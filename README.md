@@ -35,8 +35,7 @@ Start with `src/game/engine.ts` (the game loop and rules) and
 - **Name and branding**: `index.html` (title, description, `theme-color`,
   Open Graph tags), the title lockup in `src/ui/TitleOverlay.tsx` (`mb-logo`),
   and the two UI themes (Forest and Meadow) as tokens at the top of
-  `src/index.css`. The game id is `VITE_GAME_ID` in `.env` (see
-  `.env.example`) for the client and `gameId` in `src/server/api/index.ts`.
+  `src/index.css`.
 - **Content**: tiles, planes and world size in `src/game/types.ts`; items and
   tool tiers in `src/game/items.ts`; recipes in `src/game/recipes.ts`; bosses
   and their drops in `src/game/bosses.ts`; quests in `src/game/quests.ts`; bot
@@ -54,7 +53,7 @@ The database (`src/server/database.ts`) creates its tables when it opens:
 `player_profiles`, `world_saves` (up to 16 world slots a player, 600 KB each),
 `worlds`, `world_chunks` and `world_state` (shared worlds), `scores`,
 `guest_merges`, `feedback`, `telemetry_events` and `bot_stats`, and
-`fb_game_sessions`, used by `src/server/api/verify-game-token.ts`. Saves are kept in
+`fb_game_sessions`, used by `src/server/api/sessions.ts`. Saves are kept in
 localStorage as well and the two copies merge (`src/net/progress.ts`).
 
 Boards are defined in `src/game/leaderboards.ts`, read by both the server and
@@ -63,10 +62,10 @@ Rush (`score_rush`, up to 60,000), bosses defeated (`bosses`, up to 4), deepest
 plane (`depth`, up to 5) and days survived (`days`, up to 20,000). Values out
 of range are refused; each player keeps one best row per board.
 
-Accounts use the `fb-game-v1` bridge in `src/sdk/freebuff-game-sdk.ts`. Inside
-Freebuff Community the server verifies the bridge token (`POST /api/session`)
-and the player is `fb:<sub>` under their Freebuff handle. Elsewhere the player
-is a guest whose session token is stored in localStorage and renewed on each
+Accounts come from Discord only (`src/sdk/player-account.ts`). Inside a Discord
+Activity, or after signing in with Discord on the website, the server checks the
+Discord token and the player is `discord:<id>` under their Discord name. Otherwise
+the player is a guest whose session token is stored in localStorage and renewed on each
 visit (30 days), so the guest keeps the same id. The first time that browser
 plays signed in, `/api/session` merges the guest into the account once
 (`src/server/api/merge-guest.ts`): the profile merges, each world keeps the

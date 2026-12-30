@@ -1,11 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { takeDiscordSessionToken } from '../src/sdk/discord'
 import type { ServerEnv } from '../src/server/api/index'
-import {
-  FREEBUFF_GAME_TOKEN_ISSUER,
-  FREEBUFF_GAME_TOKEN_TYP,
-  type PublicRsaJwk,
-} from '../src/server/api/verify-game-token'
 import { createTestApi, createTestDatabase, serveTestSite } from './support/server'
 
 describe('API Bearer Auth, Framing Headers, Discord Sign-in & Leaderboards', () => {
@@ -22,7 +17,7 @@ describe('API Bearer Auth, Framing Headers, Discord Sign-in & Leaderboards', () 
     expect(healthRes.status).toBe(200)
     expect(healthRes.headers.get('X-Frame-Options')).toBeNull()
     expect(healthRes.headers.get('Content-Security-Policy')).toContain('frame-ancestors')
-    expect(healthRes.headers.get('Content-Security-Policy')).toContain('https://freebuff.com')
+    expect(healthRes.headers.get('Content-Security-Policy')).toContain('https://discord.com')
 
     // Framing headers are replaced on the website's own responses.
     const siteEnv: ServerEnv = {
@@ -419,97 +414,5 @@ describe('API Bearer Auth, Framing Headers, Discord Sign-in & Leaderboards', () 
     // 5. Without a configured Discord client id the proxy origin is just another origin.
     const withoutDiscord = { ...env, DISCORD_CLIENT_ID: undefined }
     expect((await postScore(DISCORD_ORIGIN, withoutDiscord)).status).toBe(403)
-  })
-
-  test('verifies RS256 bridge JWTs locked strictly to minicraft-skyward origin and rejects forged/other-site tokens', async () => {
-    const SITE_ORIGIN = 'https://webprojecthosting.com'
-    const OTHER_ORIGIN = 'https://other.example.com'
-    const toB64Url = (bytes: Uint8Array) => {
-      let s = ''
-      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]!)
-      return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-    }
-    const pair = await crypto.subtle.generateKey(
-      {
-        name: 'RSASSA-PKCS1-v1_5',
-        modulusLength: 2048,
-        publicExponent: new Uint8Array([1, 0, 1]),
-        hash: 'SHA-256',
-      },
-      true,
-      ['sign', 'verify'],
-    )
-    const pub = (await crypto.subtle.exportKey('jwk', pair.publicKey)) as PublicRsaJwk
-    const publicJwk: PublicRsaJwk = { kty: 'RSA', kid: 'mc-k1', use: 'sig', alg: 'RS256', n: pub.n, e: pub.e }
-
-    const signForAud = async (aud: string) => {
-      const nowSec = Math.floor(Date.now() / 1000)
-      const head = toB64Url(
-        new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: FREEBUFF_GAME_TOKEN_TYP, kid: 'mc-k1' })),
-      )
-      const body = toB64Url(
-        new TextEncoder().encode(
-          JSON.stringify({
-            iss: FREEBUFF_GAME_TOKEN_ISSUER,
-            aud,
-            sub: 'pairwiseSub_Mini001',
-            postId: '33333333-3333-4333-8333-333333333333',
-            handle: 'sky_victor',
-            name: 'Sky Victor',
-            iat: nowSec - 10,
-            exp: nowSec + 890,
-          }),
-        ),
-      )
-      const input = new TextEncoder().encode(`${head}.${body}`)
-      const buf = new Uint8Array(new ArrayBuffer(input.byteLength))
-      buf.set(input)
-      const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, buf)
-      return `${head}.${body}.${toB64Url(new Uint8Array(sig))}`
-    }
-
-    const app = createTestApi({ jwks: { keys: [publicJwk] } })
-    const env: ServerEnv = {
-      APP_ORIGIN: SITE_ORIGIN,
-      db: createTestDatabase(),
-      serveSite: serveTestSite,
-    }
-
-    const validToken = await signForAud(SITE_ORIGIN)
-    const wrongSiteToken = await signForAud(OTHER_ORIGIN)
-
-    const okRes = await app.fetch(
-      new Request(`${SITE_ORIGIN}/api/session`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: SITE_ORIGIN },
-        body: JSON.stringify({ bridgeToken: validToken }),
-      }),
-      env,
-    )
-    expect(okRes.status).toBe(200)
-    const ok = (await okRes.json()) as { playerId: string; authenticated: boolean; token: string }
-    expect(ok.playerId).toBe('fb:pairwiseSub_Mini001')
-    expect(ok.authenticated).toBe(true)
-    expect(ok.token.startsWith('fbs_')).toBe(true)
-
-    const wrongRes = await app.fetch(
-      new Request(`${SITE_ORIGIN}/api/session`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: SITE_ORIGIN },
-        body: JSON.stringify({ bridgeToken: wrongSiteToken }),
-      }),
-      env,
-    )
-    expect(wrongRes.status).toBe(401)
-
-    const forgedRes = await app.fetch(
-      new Request(`${SITE_ORIGIN}/api/session`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: SITE_ORIGIN },
-        body: JSON.stringify({ bridgeToken: 'a'.repeat(30) }),
-      }),
-      env,
-    )
-    expect(forgedRes.status).toBe(401)
   })
 })

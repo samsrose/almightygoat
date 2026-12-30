@@ -1,66 +1,34 @@
-import { beforeAll, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { emptyProfile } from '../src/game/profile'
 import type { ServerEnv } from '../src/server/api/index'
-import {
-  FREEBUFF_GAME_TOKEN_ISSUER,
-  FREEBUFF_GAME_TOKEN_TYP,
-  type PublicRsaJwk,
-} from '../src/server/api/verify-game-token'
 import { createTestApi, createTestDatabase, serveTestSite } from './support/server'
 
 const SITE = 'https://webprojecthosting.com'
 
-function b64url(bytes: Uint8Array): string {
-  let bin = ''
-  for (const b of bytes) bin += String.fromCharCode(b)
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const DISCORD_APP = '1585867497284968541'
+const ACTIVITY = `https://${DISCORD_APP}.discordsays.com`
+const DISCORD_USERS: Record<string, { id: string; username: string; global_name: string }> = {
+  kairo: { id: '100000000000000001', username: 'kairo_99', global_name: 'Kairo' },
+  nova: { id: '100000000000000002', username: 'nova', global_name: 'Nova' },
 }
 
-let publicJwk: PublicRsaJwk
-let privateKey: CryptoKey
-
-beforeAll(async () => {
-  const pair = await crypto.subtle.generateKey(
-    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
-    true,
-    ['sign', 'verify'],
-  )
-  const pub = (await crypto.subtle.exportKey('jwk', pair.publicKey)) as PublicRsaJwk
-  publicJwk = { kty: 'RSA', kid: 'acct-k1', use: 'sig', alg: 'RS256', n: pub.n, e: pub.e }
-  privateKey = pair.privateKey
-})
-
-/** A Community bridge token like freebuff.com signs it (test key, never a real one). */
-async function bridgeToken(claims: { sub: string; handle: string; name: string }): Promise<string> {
-  const now = Math.floor(Date.now() / 1000)
-  const enc = (v: unknown) => b64url(new TextEncoder().encode(JSON.stringify(v)))
-  const head = enc({ alg: 'RS256', typ: FREEBUFF_GAME_TOKEN_TYP, kid: 'acct-k1' })
-  const body = enc({
-    iss: FREEBUFF_GAME_TOKEN_ISSUER,
-    aud: SITE,
-    sub: claims.sub,
-    postId: '01a24414-67e6-4947-8b3e-1a29c5269db7',
-    handle: claims.handle,
-    name: claims.name,
-    iat: now - 5,
-    exp: now + 600,
-  })
-  const input = new TextEncoder().encode(`${head}.${body}`)
-  const buf = new Uint8Array(new ArrayBuffer(input.byteLength))
-  buf.set(input)
-  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', privateKey, buf)
-  return `${head}.${body}.${b64url(new Uint8Array(sig))}`
-}
+/** Stands in for Discord's /users/@me. */
+const fakeDiscord = (async (_url: string, init?: RequestInit) => {
+  const token = new Headers(init?.headers).get('authorization')?.slice(7) ?? ''
+  const user = DISCORD_USERS[token]
+  return user ? Response.json(user) : new Response('no', { status: 401 })
+}) as unknown as typeof fetch
 
 function setup() {
-  const app = createTestApi({ jwks: { keys: [publicJwk] } })
+  const app = createTestApi({ fetchImpl: fakeDiscord })
   const env: ServerEnv = {
     APP_ORIGIN: SITE,
+    DISCORD_CLIENT_ID: DISCORD_APP,
     db: createTestDatabase(),
     serveSite: serveTestSite,
   }
-  const call = async (method: string, path: string, opts: { token?: string; body?: unknown } = {}) => {
-    const headers: Record<string, string> = { Origin: SITE }
+  const call = async (method: string, path: string, opts: { token?: string; body?: unknown; origin?: string } = {}) => {
+    const headers: Record<string, string> = { Origin: opts.origin ?? SITE }
     if (opts.token) headers.Authorization = `Bearer ${opts.token}`
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
     const res = await app.fetch(
@@ -74,7 +42,8 @@ function setup() {
     return { status: res.status, json: (await res.json().catch(() => null)) as any }
   }
   const session = async (body: Record<string, unknown>, token?: string) => {
-    const res = await call('POST', '/api/session', { body, token })
+    const origin = body.discordAccessToken ? ACTIVITY : SITE
+    const res = await call('POST', '/api/session', { body, token, origin })
     expect(res.status).toBe(200)
     return res.json as {
       token: string
@@ -89,15 +58,15 @@ function setup() {
     (await call('GET', `/api/leaderboard?board=${id}`)).json.entries.map(
       (e: { handle: string; score: number }) => `${e.handle}:${e.score}`,
     )
-  return { call, session, board }
+  return { call, session, board, db: env.db }
 }
 
-describe('Freebuff accounts through the fb-game-v1 bridge', () => {
-  test('a bridged player gets their own profile, saves and board rows under their Freebuff name', async () => {
+describe('Discord accounts', () => {
+  test('a Discord player gets their own profile, saves and board rows under their Discord name', async () => {
     const { call, session, board } = setup()
-    const jwt = await bridgeToken({ sub: 'pairwiseKairo0001', handle: 'kairo_99', name: 'Kairo' })
-    const acct = await session({ bridgeToken: jwt, handle: 'crafter_1234', displayName: 'Crafter_1234' })
-    expect(acct.playerId).toBe('fb:pairwiseKairo0001')
+    const discord = 'kairo'
+    const acct = await session({ discordAccessToken: discord, handle: 'crafter_1234', displayName: 'Crafter_1234' })
+    expect(acct.playerId).toBe('discord:100000000000000001')
     expect(acct.authenticated).toBe(true)
     expect([acct.handle, acct.displayName]).toEqual(['kairo_99', 'Kairo'])
 
@@ -108,14 +77,14 @@ describe('Freebuff accounts through the fb-game-v1 bridge', () => {
     await call('POST', '/api/leaderboard', { token: acct.token, body: { board: 'depth', score: 2 } })
     expect(await board('depth')).toEqual(['kairo_99:2'])
 
-    // Renewing the session without a bridge token keeps the account and its Freebuff name.
+    // Renewing the session keeps the account and its Discord name.
     const renewed = await session({ handle: 'Impostor', displayName: 'Impostor' }, acct.token)
-    expect([renewed.playerId, renewed.handle, renewed.displayName]).toEqual(['fb:pairwiseKairo0001', 'kairo_99', 'Kairo'])
+    expect([renewed.playerId, renewed.handle, renewed.displayName]).toEqual(['discord:100000000000000001', 'kairo_99', 'Kairo'])
     expect((await call('GET', '/api/profile', { token: renewed.token })).json.profile.bests.depth).toBe(2)
     expect((await call('GET', '/api/save/survival.solo', { token: renewed.token })).json.save.playSec).toBe(30)
 
-    // Another Freebuff player is a different identity with an empty profile.
-    const other = await session({ bridgeToken: await bridgeToken({ sub: 'pairwiseOther0002', handle: 'nova', name: 'Nova' }) })
+    // Another Discord player is a different identity with an empty profile.
+    const other = await session({ discordAccessToken: 'nova' })
     expect((await call('GET', '/api/profile', { token: other.token })).json.profile).toBeNull()
   })
 
@@ -137,8 +106,8 @@ describe('Freebuff accounts through the fb-game-v1 bridge', () => {
     await call('POST', '/api/leaderboard', { token: guest.token, body: { board: 'days', score: 3 } })
 
     // The account already had progress of its own elsewhere.
-    const jwt = await bridgeToken({ sub: 'pairwiseKairo0001', handle: 'kairo_99', name: 'Kairo' })
-    const before = await session({ bridgeToken: jwt })
+    const discord = 'kairo'
+    const before = await session({ discordAccessToken: discord })
     const ap = emptyProfile()
     ap.bests.days = 9
     await call('POST', '/api/profile', { token: before.token, body: ap })
@@ -146,7 +115,7 @@ describe('Freebuff accounts through the fb-game-v1 bridge', () => {
     await call('POST', '/api/leaderboard', { token: before.token, body: { board: 'days', score: 9 } })
 
     // Signing in on the guest's browser merges the guest into the account.
-    const acct = await session({ bridgeToken: jwt, mergeGuestToken: guest.token })
+    const acct = await session({ discordAccessToken: discord, mergeGuestToken: guest.token })
     expect(acct.mergedGuest).toBe(true)
     const profile = (await call('GET', '/api/profile', { token: acct.token })).json.profile
     expect(profile.tutorialDone).toBe(true)
@@ -163,7 +132,7 @@ describe('Freebuff accounts through the fb-game-v1 bridge', () => {
     expect((await call('GET', '/api/profile', { token: guest.token })).json.profile.bests.global).toBe(500)
 
     // Once only: a second sign-in does not merge again.
-    expect((await session({ bridgeToken: jwt, mergeGuestToken: guest.token })).mergedGuest).toBe(false)
+    expect((await session({ discordAccessToken: discord, mergeGuestToken: guest.token })).mergedGuest).toBe(false)
 
     // Later guest scores go to the account's row, not a second row for the same person.
     await call('POST', '/api/leaderboard', { token: guest.token, body: { board: 'global', score: 800 } })
@@ -174,13 +143,20 @@ describe('Freebuff accounts through the fb-game-v1 bridge', () => {
 
   test('only a guest session can be merged, and never into another guest', async () => {
     const { session } = setup()
-    const jwtA = await bridgeToken({ sub: 'pairwiseKairo0001', handle: 'kairo_99', name: 'Kairo' })
-    const jwtB = await bridgeToken({ sub: 'pairwiseNova00002', handle: 'nova', name: 'Nova' })
-    const accountB = await session({ bridgeToken: jwtB })
-    expect((await session({ bridgeToken: jwtA, mergeGuestToken: accountB.token })).mergedGuest).toBe(false)
-    expect((await session({ bridgeToken: jwtA, mergeGuestToken: 'fbs_not_a_session' })).mergedGuest).toBe(false)
+    const discordA = 'kairo'
+    const discordB = 'nova'
+    const accountB = await session({ discordAccessToken: discordB })
+    expect((await session({ discordAccessToken: discordA, mergeGuestToken: accountB.token })).mergedGuest).toBe(false)
+    expect((await session({ discordAccessToken: discordA, mergeGuestToken: 'fbs_not_a_session' })).mergedGuest).toBe(false)
     const guest = await session({ handle: 'Solo' })
     const otherGuest = await session({ handle: 'Two', mergeGuestToken: guest.token })
     expect(otherGuest.mergedGuest).toBe(false)
+  })
+
+  test('sessions from the retired Community sign-in are no longer accepted', async () => {
+    const { call, session, db } = setup()
+    const old = await session({ handle: 'Legacy' })
+    await db.prepare("UPDATE fb_game_sessions SET player_id = 'fb:legacy', authenticated = 1").run()
+    expect((await call('GET', '/api/profile', { token: old.token })).status).toBe(401)
   })
 })

@@ -16,13 +16,7 @@ import {
   answerDiscordInteraction,
   verifyDiscordInteractionSignature,
 } from './discord-interactions'
-import {
-  FREEBUFF_FRAME_ANCESTORS_CSP,
-  createGameSessionStore,
-  isSameOriginWrite,
-  resolveExpectedOrigin,
-  type JwkSet,
-} from './verify-game-token'
+import { createGameSessionStore, isSameOriginWrite, resolveExpectedOrigin } from './sessions'
 
 /** Serves the built website for any path the API does not handle. */
 export type ServeSite = (request: Request) => Promise<Response>
@@ -53,7 +47,7 @@ type AppContext = {
 }
 
 // Discord Activities embed the game from https://<client id>.discordsays.com inside discord.com.
-const CSP_FRAME_ANCESTORS = `${FREEBUFF_FRAME_ANCESTORS_CSP} https://discord.com https://*.discordsays.com`
+const CSP_FRAME_ANCESTORS = "frame-ancestors 'self' https://discord.com https://*.discordsays.com"
 
 /** The Discord Activity origin when the request comes through this app's Discord proxy, else null. */
 function discordActivityOrigin(request: Request, clientId: string | undefined): string | null {
@@ -243,7 +237,6 @@ export function isAllowedPage(request: Request, env: ServerEnv): boolean {
 }
 
 export interface CreateApiOptions {
-  jwks?: JwkSet
   fetchImpl?: typeof fetch
   nowMs?: () => number
 }
@@ -270,8 +263,6 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
   const sessionStore = createGameSessionStore({
     ttlMs: sessionTtlMs,
     guestPrefix: 'crafter',
-    jwks: options?.jwks,
-    fetchImpl: options?.fetchImpl,
     nowMs: options?.nowMs,
   })
 
@@ -342,7 +333,6 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
 
   app.post('/api/session', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
-      bridgeToken?: string
       /** Discord Activity OAuth access token: the server checks it with Discord. */
       discordAccessToken?: string
       handle?: string
@@ -355,8 +345,7 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     // Discord Activity sign-in: the Discord account decides the player id, handle and
     // game name. A client cannot pick another name for a Discord session.
     let discord: DiscordProfile | null = null
-    const hasBridgeToken = typeof body.bridgeToken === 'string' && body.bridgeToken.trim().length > 0
-    if (typeof body.discordAccessToken === 'string' && body.discordAccessToken && !hasBridgeToken) {
+    if (typeof body.discordAccessToken === 'string' && body.discordAccessToken) {
       if (!discordActivityOrigin(c.req.raw, env.DISCORD_CLIENT_ID)) {
         return c.json({ error: 'Discord login is only accepted inside the Discord Activity.' }, 403)
       }
@@ -367,7 +356,6 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     const current = c.get('player')
     const issued = await sessionStore.issueSession(
       {
-        bridgeToken: typeof body.bridgeToken === 'string' ? body.bridgeToken : undefined,
         discord,
         handle: typeof body.handle === 'string' ? body.handle : undefined,
         displayName: typeof body.displayName === 'string' ? body.displayName : undefined,

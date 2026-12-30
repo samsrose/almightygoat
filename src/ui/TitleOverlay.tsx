@@ -27,8 +27,6 @@ const MODES: ReadonlyArray<{ id: Exclude<GameMode, 'tutorial'>; label: string }>
 export function TitleOverlay(props: {
   /** The name the player chose (as typed), not the lowercased handle. */
   playerName: string
-  /** Signed in on Freebuff: the name comes from the account and is not edited here. */
-  nameFromFreebuff: boolean
   /** Signed in on Discord: the name comes from the Discord account and is not edited here. */
   nameFromDiscord: boolean
   /** Discord avatar URL, when signed in on Discord. */
@@ -41,7 +39,6 @@ export function TitleOverlay(props: {
   boardsKey: string
   initialRoom?: string
   initialMode?: GameMode
-  autoFullscreen: boolean
   theme: 'dark' | 'light'
   onToggleTheme: () => void
   onPlayPublic: (mode: Exclude<GameMode, 'tutorial'>) => void
@@ -61,8 +58,8 @@ export function TitleOverlay(props: {
     const code = props.initialRoom?.startsWith('room-') ? props.initialRoom.slice(5) : ''
     if (code && !joinTouched.current) setJoinCode(code)
   }, [props.initialRoom])
-  // Freebuff and Discord names are fixed: the field always shows the account name.
-  const nameLocked = props.nameFromFreebuff || props.nameFromDiscord
+  // Discord names are fixed: the field always shows the account name.
+  const nameLocked = props.nameFromDiscord
   const [editingName, setEditingName] = useState(props.playerName)
   const nameFocused = useRef(false)
   useEffect(() => {
@@ -78,7 +75,6 @@ export function TitleOverlay(props: {
 
   const handlePlayPublic = () => {
     commitName()
-    if (props.autoFullscreen) props.onRequestFullscreen()
     props.onPlayPublic(soloMode)
   }
 
@@ -86,7 +82,6 @@ export function TitleOverlay(props: {
     commitName()
     const clean = joinCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)
     const code = clean.length >= 4 ? clean : randomRoomCode()
-    if (props.autoFullscreen) props.onRequestFullscreen()
     props.onPlayPrivate(code, soloMode)
   }
 
@@ -183,18 +178,11 @@ export function TitleOverlay(props: {
                 />
               )}
               Your name
-              {props.nameFromFreebuff && <span className="mb-you-tag">Freebuff</span>}
               {props.nameFromDiscord && <span className="mb-you-tag">Discord</span>}
             </span>
             <input
               readOnly={nameLocked}
-              title={
-                props.nameFromFreebuff
-                  ? 'Your Freebuff name'
-                  : props.nameFromDiscord
-                    ? 'Your Discord name'
-                    : undefined
-              }
+              title={props.nameFromDiscord ? 'Your Discord name' : undefined}
               className="fb-input sm"
               style={{ width: 190, minWidth: 0 }}
               value={nameLocked ? props.playerName : editingName}

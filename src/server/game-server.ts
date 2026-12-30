@@ -3,7 +3,7 @@
 import { type AuthContext, defineRoom, defineServer } from '@colyseus/core'
 import { WORLD_ROOM } from '../net/room-protocol'
 import { createApi, isAllowedPage, type ServerEnv, type SessionPlayer } from './api/index'
-import { createGameSessionStore, resolveExpectedOrigin } from './api/verify-game-token'
+import { createGameSessionStore, resolveExpectedOrigin } from './api/sessions'
 import { GameTransport } from './colyseus-transport'
 import { createWorldRoom } from './world-room'
 import { WorldStore } from './world-store'

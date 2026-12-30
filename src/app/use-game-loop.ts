@@ -5,7 +5,7 @@ import { useEffect, type RefObject } from 'react'
 import { audio } from '../assets/audio'
 import type { GameEngine } from '../game/engine'
 import type { GameRenderer } from '../game/renderer'
-import { gameSdk } from '../sdk/freebuff-game-sdk'
+import { playerAccount } from '../sdk/player-account'
 import type { GameSession } from '../session/game-session'
 import { getActiveTutorialStep } from '../ui/TutorialOverlay'
 import { hudSignature } from './signatures'
@@ -36,7 +36,7 @@ function findTutorialBeacon(engine: GameEngine) {
 
 function reportPlayStyle(engine: GameEngine): void {
   const { telemetry, player } = engine
-  gameSdk.track('human_style', {
+  playerAccount.track('human_style', {
     deepestPlane: telemetry.deepestPlaneReached,
     highestPlane: telemetry.highestPlaneReached,
     laddersBuilt: telemetry.laddersBuilt,
@@ -44,7 +44,7 @@ function reportPlayStyle(engine: GameEngine): void {
     itemsCrafted: telemetry.itemsCrafted,
     score: player.score,
   })
-  void gameSdk.flushTelemetry(engine.getBotKPIs() as unknown as Record<string, unknown>[])
+  void playerAccount.flushTelemetry(engine.getBotKPIs() as unknown as Record<string, unknown>[])
 }
 
 export function useGameLoop(

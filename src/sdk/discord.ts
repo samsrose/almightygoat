@@ -1,6 +1,6 @@
 // Discord Embedded App SDK bridge.
 // Connects only when the game runs inside a Discord Activity (Discord adds a `frame_id` query param).
-// Outside Discord every call returns null and the game keeps its normal Freebuff / guest identity.
+// Outside Discord every call returns null and the game keeps its website Discord or guest identity.
 import type { DiscordSDK } from '@discord/embedded-app-sdk'
 import { discordClientId } from '../config'
 
