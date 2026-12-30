@@ -12,10 +12,7 @@ import {
   scoreOwner,
   writeWorldSave,
 } from './player-records'
-import {
-  answerDiscordInteraction,
-  verifyDiscordInteractionSignature,
-} from './discord-interactions'
+import { createDiscordInteractionsRoute, DISCORD_INTERACTIONS_PATH } from '../discord-interactions'
 import { createGameSessionStore, isSameOriginWrite, resolveExpectedOrigin } from './sessions'
 
 /** Serves the built website for any path the API does not handle. */
@@ -309,6 +306,9 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     }),
   )
 
+  // Discord's interaction webhook, mounted ahead of the origin and session checks below.
+  app.route(DISCORD_INTERACTIONS_PATH, createDiscordInteractionsRoute({ publicKey: env.DISCORD_PUBLIC_KEY }))
+
   const smallBodies = bodyLimit({
     maxSize: 32_768,
     onError: (c) => c.json({ error: 'Request too large.' }, 413),
@@ -317,26 +317,14 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     maxSize: MAX_SAVE_BYTES + 1024,
     onError: (c) => c.json({ error: 'World save too large.' }, 413),
   })
-  // Discord adds resolved users, roles and channels to interaction payloads; allow more than 32 KB.
-  const interactionBodies = bodyLimit({
-    maxSize: 262_144,
-    onError: (c) => c.json({ error: 'Interaction too large.' }, 413),
-  })
   app.use('/api/*', (c, next) =>
-    c.req.path === '/api/discord/interactions'
-      ? interactionBodies(c, next)
-      : c.req.path.startsWith('/api/save/')
-        ? saveBodies(c, next)
-        : smallBodies(c, next),
+    c.req.path.startsWith('/api/save/') ? saveBodies(c, next) : smallBodies(c, next),
   )
 
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'private, no-store')
     const expectedOrigin = resolveExpectedOrigin(c.req.raw, env)
     if (
-      // Discord posts interactions server-to-server with no Origin header; the route checks
-      // the Ed25519 signature instead of the origin.
-      c.req.path !== '/api/discord/interactions' &&
       c.req.method !== 'GET' &&
       !isSameOriginWrite(c.req.raw, expectedOrigin) &&
       !discordActivityOrigin(c.req.raw, env.DISCORD_CLIENT_ID)
@@ -612,36 +600,6 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     })
     if (!accessToken) return c.json({ error: 'Discord login failed.' }, 502)
     return c.json({ access_token: accessToken })
-  })
-
-  // Discord interactions (the App Launcher entry point and /goat). Discord signs each request
-  // with Ed25519; unsigned or altered requests get 401. PING is answered with PONG; /goat is
-  // answered with LAUNCH_ACTIVITY (type 12), which tells Discord to open the Activity for that
-  // user in the channel where they used the command.
-  app.post('/api/discord/interactions', async (c) => {
-    const publicKey = env.DISCORD_PUBLIC_KEY?.trim()
-    if (!publicKey) return c.json({ error: 'Discord interactions are not configured.' }, 503)
-    const signature = c.req.header('x-signature-ed25519') ?? ''
-    const timestamp = c.req.header('x-signature-timestamp') ?? ''
-    const body = await c.req.text()
-    const valid = await verifyDiscordInteractionSignature({
-      publicKeyHex: publicKey,
-      signatureHex: signature,
-      timestamp,
-      body,
-    })
-    if (!valid) return c.text('invalid request signature', 401)
-    let payload: unknown
-    try {
-      payload = JSON.parse(body)
-    } catch {
-      return c.json({ error: 'Invalid JSON.' }, 400)
-    }
-    const answer = answerDiscordInteraction(payload)
-    return new Response(JSON.stringify(answer.body), {
-      status: answer.status,
-      headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' },
-    })
   })
 
   app.get('/api/leaderboard', async (c) => {

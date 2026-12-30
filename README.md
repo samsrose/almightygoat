@@ -315,13 +315,39 @@ Players start the Activity with Discord application commands:
   raw body, using `DISCORD_PUBLIC_KEY`) and answers `LAUNCH_ACTIVITY`
   (`type: 12`). Discord then opens the Activity for that player in that
   channel.
-- **Interaction endpoint.** `POST /api/discord/interactions` answers a signed
-  `PING` with `PONG` (`{ "type": 1 }`), which is what the Developer Portal
-  checks when the Interactions Endpoint URL is saved. Missing or wrong
-  signatures get `401`; the route does not use the origin check because
-  Discord posts server-to-server. The endpoint returns `503` while
-  `DISCORD_PUBLIC_KEY` is empty. Other commands get a private hint to use
-  `/goat`.
+- **Interaction endpoint.** `POST /api/discord/interactions` receives every
+  Discord interaction. Its code lives in `src/server/discord-interactions/`
+  and is independent of Discord login: it needs no `Origin` header and never
+  reads player sessions. Missing or wrong signatures get `401`, and the
+  endpoint returns `503` while `DISCORD_PUBLIC_KEY` is empty. A signed `PING`
+  gets `PONG` (`{ "type": 1 }`), which is what the Developer Portal checks
+  when the Interactions Endpoint URL is saved. Other interactions go to the
+  handler registered for them:
+
+  | Interaction | Handled by | Without a handler |
+  | --- | --- | --- |
+  | Application command (`2`): chat input, user, message, entry point | `/goat` and the entry point answer `LAUNCH_ACTIVITY` (`12`) | Private hint to use `/goat` |
+  | Message component (`3`) | Handler for its `custom_id` | Private notice |
+  | Autocomplete (`4`) | Handler for the command name | No suggestions (`8`) |
+  | Modal submit (`5`) | Handler for its `custom_id` | Private notice |
+
+  A handler that throws, takes longer than 2.5 seconds, or returns a response
+  type Discord does not accept for that interaction is logged as
+  `[discord-interactions]` with only the error class and source location.
+  Discord still gets a private error reply, or no suggestions for
+  autocomplete.
+
+  To add a handler, register it in
+  `src/server/discord-interactions/handlers.ts` with `chatInput`,
+  `userCommand`, `messageCommand`, `autocomplete`, `component` or `modal`.
+  Response builders such as `privateMessage` and `openModal` are in
+  `responses.ts`. Component and modal handlers also match `id:details`
+  custom IDs. Registering a handler does not create a command on Discord;
+  commands are registered separately through `src/server/discord-commands.ts`.
+
+  ```ts
+  registry.component('example', () => privateMessage('Hello'))
+  ```
 
 The client keeps using `@discord/embedded-app-sdk` (`DiscordSDK`, `ready()`,
 `authorize`, `authenticate`). The SDK has no call that opens the App Launcher,
