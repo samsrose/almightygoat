@@ -12,10 +12,7 @@ import {
   scoreOwner,
   writeWorldSave,
 } from './player-records'
-import {
-  answerDiscordInteraction,
-  verifyDiscordInteractionSignature,
-} from './discord-interactions'
+import { createDiscordInteractionsRoute, DISCORD_INTERACTIONS_PATH } from '../discord-interactions'
 import { createGameSessionStore, isSameOriginWrite, resolveExpectedOrigin } from './sessions'
 
 /** Serves the built website for any path the API does not handle. */
@@ -70,26 +67,48 @@ interface DiscordProfile {
   avatarUrl: string | null
 }
 
+/** Receives a log-safe description of why a Discord request failed. */
+type DiscordFailureReporter = (reason: string) => void
+
+/** HTTP status plus Discord's error code. Free-text fields are left out so no credential can leak. */
+async function describeDiscordRefusal(res: Response): Promise<string> {
+  const body = (await res.json().catch(() => null)) as { error?: unknown; code?: unknown } | null
+  const error = typeof body?.error === 'string' && /^[a-z_]{1,40}$/.test(body.error) ? body.error : null
+  const code = typeof body?.code === 'number' && Number.isInteger(body.code) ? String(body.code) : null
+  const detail = error ?? code
+  return detail ? `HTTP ${res.status} ${detail}` : `HTTP ${res.status}`
+}
+
+function describeDiscordException(err: unknown): string {
+  const name = err instanceof Error && /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : 'Error'
+  return `request failed (${name})`
+}
+
 /** Asks Discord who owns an Activity access token. Returns null when Discord refuses it. */
 async function fetchDiscordProfile(
   accessToken: string,
   fetchImpl: typeof fetch,
+  onFailure?: DiscordFailureReporter,
 ): Promise<DiscordProfile | null> {
-  if (!accessToken || accessToken.length > 256) return null
+  const failed = (reason: string) => {
+    onFailure?.(reason)
+    return null
+  }
+  if (!accessToken || accessToken.length > 256) return failed('unusable access token')
   try {
     const res = await fetchImpl('https://discord.com/api/users/@me', {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(8_000),
     })
-    if (!res.ok) return null
+    if (!res.ok) return onFailure ? failed(await describeDiscordRefusal(res)) : null
     const user = (await res.json()) as {
       id?: unknown
       username?: unknown
       global_name?: unknown
       avatar?: unknown
     }
-    if (typeof user.id !== 'string' || !/^\d{5,32}$/.test(user.id)) return null
-    if (typeof user.username !== 'string' || !user.username.trim()) return null
+    if (typeof user.id !== 'string' || !/^\d{5,32}$/.test(user.id)) return failed('invalid profile')
+    if (typeof user.username !== 'string' || !user.username.trim()) return failed('invalid profile')
     const globalName =
       typeof user.global_name === 'string' && user.global_name.trim()
         ? user.global_name.trim()
@@ -99,8 +118,8 @@ async function fetchDiscordProfile(
         ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64`
         : null
     return { id: user.id, username: user.username, globalName, avatarUrl }
-  } catch {
-    return null
+  } catch (err) {
+    return failed(describeDiscordException(err))
   }
 }
 
@@ -125,7 +144,12 @@ async function exchangeDiscordCode(opts: {
   code: string
   redirectUri?: string
   fetchImpl: typeof fetch
+  onFailure?: DiscordFailureReporter
 }): Promise<string | null> {
+  const failed = (reason: string) => {
+    opts.onFailure?.(reason)
+    return null
+  }
   try {
     const res = await opts.fetchImpl(DISCORD_OAUTH_TOKEN_URL, {
       method: 'POST',
@@ -138,11 +162,13 @@ async function exchangeDiscordCode(opts: {
         ...(opts.redirectUri ? { redirect_uri: opts.redirectUri } : {}),
       }).toString(),
     })
-    if (!res.ok) return null
+    if (!res.ok) return failed(await describeDiscordRefusal(res))
     const data = (await res.json().catch(() => null)) as { access_token?: unknown } | null
-    return typeof data?.access_token === 'string' && data.access_token ? data.access_token : null
-  } catch {
-    return null
+    return typeof data?.access_token === 'string' && data.access_token
+      ? data.access_token
+      : failed('no access token in response')
+  } catch (err) {
+    return failed(describeDiscordException(err))
   }
 }
 
@@ -280,6 +306,9 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     }),
   )
 
+  // Discord's interaction webhook, mounted ahead of the origin and session checks below.
+  app.route(DISCORD_INTERACTIONS_PATH, createDiscordInteractionsRoute({ publicKey: env.DISCORD_PUBLIC_KEY }))
+
   const smallBodies = bodyLimit({
     maxSize: 32_768,
     onError: (c) => c.json({ error: 'Request too large.' }, 413),
@@ -288,26 +317,14 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     maxSize: MAX_SAVE_BYTES + 1024,
     onError: (c) => c.json({ error: 'World save too large.' }, 413),
   })
-  // Discord adds resolved users, roles and channels to interaction payloads; allow more than 32 KB.
-  const interactionBodies = bodyLimit({
-    maxSize: 262_144,
-    onError: (c) => c.json({ error: 'Interaction too large.' }, 413),
-  })
   app.use('/api/*', (c, next) =>
-    c.req.path === '/api/discord/interactions'
-      ? interactionBodies(c, next)
-      : c.req.path.startsWith('/api/save/')
-        ? saveBodies(c, next)
-        : smallBodies(c, next),
+    c.req.path.startsWith('/api/save/') ? saveBodies(c, next) : smallBodies(c, next),
   )
 
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'private, no-store')
     const expectedOrigin = resolveExpectedOrigin(c.req.raw, env)
     if (
-      // Discord posts interactions server-to-server with no Origin header; the route checks
-      // the Ed25519 signature instead of the origin.
-      c.req.path !== '/api/discord/interactions' &&
       c.req.method !== 'GET' &&
       !isSameOriginWrite(c.req.raw, expectedOrigin) &&
       !discordActivityOrigin(c.req.raw, env.DISCORD_CLIENT_ID)
@@ -522,17 +539,25 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
       )
     }
     const fetchImpl = options?.fetchImpl ?? fetch
+    let failure = 'token exchange or /users/@me failed'
     const accessToken = await exchangeDiscordCode({
       clientId,
       clientSecret,
       code,
       redirectUri: `${origin}/api/discord/callback`,
       fetchImpl,
+      onFailure: (reason) => {
+        failure = `token exchange failed: ${reason}`
+      },
     })
-    const profile = accessToken ? await fetchDiscordProfile(accessToken, fetchImpl) : null
+    const profile = accessToken
+      ? await fetchDiscordProfile(accessToken, fetchImpl, (reason) => {
+          failure = `/users/@me failed: ${reason}`
+        })
+      : null
     if (!profile) {
       return fail(
-        'token exchange or /users/@me failed',
+        failure,
         'Discord login failed',
         'Discord did not confirm the sign-in. Start the sign-in again.',
         502,
@@ -566,39 +591,15 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     const code = typeof body.code === 'string' ? body.code.trim() : ''
     if (!code || code.length > 1024) return c.json({ error: 'Missing code.' }, 400)
     const fetchImpl = options?.fetchImpl ?? fetch
-    const accessToken = await exchangeDiscordCode({ clientId, clientSecret, code, fetchImpl })
+    const accessToken = await exchangeDiscordCode({
+      clientId,
+      clientSecret,
+      code,
+      fetchImpl,
+      onFailure: (reason) => console.warn(`[discord-oauth] token: token exchange failed: ${reason}`),
+    })
     if (!accessToken) return c.json({ error: 'Discord login failed.' }, 502)
     return c.json({ access_token: accessToken })
-  })
-
-  // Discord interactions (the App Launcher entry point and /goat). Discord signs each request
-  // with Ed25519; unsigned or altered requests get 401. PING is answered with PONG; /goat is
-  // answered with LAUNCH_ACTIVITY (type 12), which tells Discord to open the Activity for that
-  // user in the channel where they used the command.
-  app.post('/api/discord/interactions', async (c) => {
-    const publicKey = env.DISCORD_PUBLIC_KEY?.trim()
-    if (!publicKey) return c.json({ error: 'Discord interactions are not configured.' }, 503)
-    const signature = c.req.header('x-signature-ed25519') ?? ''
-    const timestamp = c.req.header('x-signature-timestamp') ?? ''
-    const body = await c.req.text()
-    const valid = await verifyDiscordInteractionSignature({
-      publicKeyHex: publicKey,
-      signatureHex: signature,
-      timestamp,
-      body,
-    })
-    if (!valid) return c.text('invalid request signature', 401)
-    let payload: unknown
-    try {
-      payload = JSON.parse(body)
-    } catch {
-      return c.json({ error: 'Invalid JSON.' }, 400)
-    }
-    const answer = answerDiscordInteraction(payload)
-    return new Response(JSON.stringify(answer.body), {
-      status: answer.status,
-      headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' },
-    })
   })
 
   app.get('/api/leaderboard', async (c) => {

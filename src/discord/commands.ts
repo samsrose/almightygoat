@@ -6,9 +6,15 @@
 export const DISCORD_COMMAND_TYPE = {
   /** Slash command typed in chat, e.g. /goat. */
   CHAT_INPUT: 1,
+  /** Context menu command on a user. */
+  USER: 2,
+  /** Context menu command on a message. */
+  MESSAGE: 3,
   /** PRIMARY_ENTRY_POINT: the app's entry in the App Launcher (one per app). */
   PRIMARY_ENTRY_POINT: 4,
 } as const
+
+export type DiscordCommandType = (typeof DISCORD_COMMAND_TYPE)[keyof typeof DISCORD_COMMAND_TYPE]
 
 export const DISCORD_ENTRY_POINT_HANDLER = {
   /** The app receives the interaction and must answer (for example with LAUNCH_ACTIVITY). */

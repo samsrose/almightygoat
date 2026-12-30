@@ -1,9 +1,17 @@
 import { describe, expect, test } from 'bun:test'
 import { discordApplicationId, syncDiscordCommands } from '../src/server/discord-commands'
+import { DISCORD_ENTRY_POINT_COMMAND, DISCORD_LAUNCH_COMMAND } from '../src/discord/commands'
 import {
-  DISCORD_ENTRY_POINT_COMMAND,
-  DISCORD_LAUNCH_COMMAND,
-} from '../src/server/api/discord-interactions'
+  acknowledgeUpdate,
+  autocompleteResult,
+  createDiscordInteractionsRoute,
+  createGameInteractions,
+  InteractionRegistry,
+  openModal,
+  privateMessage,
+  updateMessage,
+  type CommandResponse,
+} from '../src/server/discord-interactions'
 import type { ServerEnv } from '../src/server/api/index'
 import { createTestApi, createTestDatabase, serveTestSite } from './support/server'
 
@@ -119,7 +127,7 @@ describe('Discord interactions endpoint (Activity launch)', () => {
     expect(await entryPoint.json()).toEqual({ type: 12 })
   })
 
-  test('other commands get a private hint; malformed or unsupported payloads are rejected', async () => {
+  test('other commands get a private hint; malformed payloads are rejected', async () => {
     const keys = await createDiscordKeys()
     const env = interactionEnv(keys.publicKeyHex)
     const signed = async (body: string) =>
@@ -135,17 +143,201 @@ describe('Discord interactions endpoint (Activity launch)', () => {
     expect(hint.data.flags).toBe(64)
     expect(hint.data.content).toContain('/goat')
 
-    const component = await signed(JSON.stringify({ type: 3, data: { custom_id: 'x' } }))
-    expect(component.status).toBe(400)
-
     const notJson = await signed('not json')
     expect(notJson.status).toBe(400)
+
+    for (const malformed of ['[]', 'null', '{}', '{"type":"2"}']) {
+      expect((await signed(malformed)).status).toBe(400)
+    }
   })
 
   test('the endpoint answers 503 when DISCORD_PUBLIC_KEY is not set', async () => {
     const env = interactionEnv('')
     const response = await postInteraction(env, JSON.stringify({ type: 1 }))
     expect(response.status).toBe(503)
+  })
+
+  test('the endpoint ignores Origin and never looks up a player session', async () => {
+    const keys = await createDiscordKeys()
+    const env = interactionEnv(keys.publicKeyHex)
+    const app = createTestApi()
+    // Build the API before the database starts refusing queries.
+    await app.fetch(new Request(`${SITE}/healthz`), env)
+    env.db.prepare = () => {
+      throw new Error('unexpected database access')
+    }
+
+    const body = JSON.stringify({ type: 1 })
+    const response = await app.fetch(
+      new Request(`${SITE}/api/discord/interactions`, {
+        method: 'POST',
+        body,
+        headers: {
+          Origin: 'https://elsewhere.example',
+          Authorization: 'Bearer fbs_some-session',
+          'X-Signature-Timestamp': TIMESTAMP,
+          'X-Signature-Ed25519': await keys.sign(`${TIMESTAMP}${body}`),
+        },
+      }),
+      env,
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ type: 1 })
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+  })
+
+  test('interaction payloads may be larger than other API bodies, up to 256 KB', async () => {
+    const keys = await createDiscordKeys()
+    const env = interactionEnv(keys.publicKeyHex)
+    const body = JSON.stringify({ type: 1, padding: 'x'.repeat(64_000) })
+    const large = await postInteraction(env, body, {
+      timestamp: TIMESTAMP,
+      signatureHex: await keys.sign(`${TIMESTAMP}${body}`),
+    })
+    expect(large.status).toBe(200)
+
+    const tooLarge = await postInteraction(env, 'x'.repeat(300_000))
+    expect(tooLarge.status).toBe(413)
+  })
+})
+
+async function interactionClient(registry: InteractionRegistry = createGameInteractions()) {
+  const keys = await createDiscordKeys()
+  const logs: string[] = []
+  const route = createDiscordInteractionsRoute({
+    publicKey: keys.publicKeyHex,
+    registry,
+    log: { warn: (message: string) => void logs.push(message) },
+    handlerTimeoutMs: 50,
+  })
+  const send = async (payload: unknown) => {
+    const body = JSON.stringify(payload)
+    const response = await route.fetch(
+      new Request('http://localhost/', {
+        method: 'POST',
+        body,
+        headers: {
+          'X-Signature-Timestamp': TIMESTAMP,
+          'X-Signature-Ed25519': await keys.sign(`${TIMESTAMP}${body}`),
+        },
+      }),
+    )
+    expect(response.status).toBe(200)
+    return (await response.json()) as {
+      type: number
+      data?: { content?: string; flags?: number; choices?: unknown[]; custom_id?: string }
+    }
+  }
+  return { send, logs }
+}
+
+describe('Discord interaction dispatch', () => {
+  test('routes each command type, autocomplete, components and modals to their handlers', async () => {
+    const registry = createGameInteractions()
+      .chatInput('menu', () => openModal({ custom_id: 'form', title: 'Form', components: [] }))
+      .userCommand('Inspect', (interaction) => privateMessage(`user ${interaction.data.target_id}`))
+      .messageCommand('Inspect', (interaction) => privateMessage(`message ${interaction.data.target_id}`))
+      .autocomplete('menu', async () => autocompleteResult([{ name: 'Oak', value: 'oak' }]))
+      .component('pick', (interaction) => updateMessage({ content: interaction.data.values?.join(',') }))
+      .modal('form', () => acknowledgeUpdate())
+    const { send, logs } = await interactionClient(registry)
+
+    expect((await send({ type: 2, data: { name: 'menu', type: 1 } })).data?.custom_id).toBe('form')
+    expect((await send({ type: 2, data: { name: 'Inspect', type: 2, target_id: '7' } })).data?.content).toBe(
+      'user 7',
+    )
+    expect((await send({ type: 2, data: { name: 'Inspect', type: 3, target_id: '8' } })).data?.content).toBe(
+      'message 8',
+    )
+    expect(await send({ type: 4, data: { name: 'menu', type: 1 } })).toEqual({
+      type: 8,
+      data: { choices: [{ name: 'Oak', value: 'oak' }] },
+    })
+    expect(await send({ type: 3, data: { custom_id: 'pick:42', component_type: 3, values: ['a', 'b'] } })).toEqual({
+      type: 7,
+      data: { content: 'a,b' },
+    })
+    expect(await send({ type: 5, data: { custom_id: 'form', components: [] } })).toEqual({ type: 6 })
+    expect(await send({ type: 2, data: { name: 'Launch', type: 4 } })).toEqual({ type: 12 })
+    expect(logs).toEqual([])
+  })
+
+  test('unhandled interactions get a safe reply for their type', async () => {
+    const { send, logs } = await interactionClient()
+
+    for (const payload of [
+      { type: 2, data: { name: 'goat', type: 2 } },
+      { type: 2, data: { name: 'goat', type: 3 } },
+      { type: 2, data: { name: 'goat', type: 99 } },
+      { type: 2 },
+      { type: 3, data: { custom_id: 'gone', component_type: 2 } },
+      { type: 5, data: { custom_id: 'gone', components: [] } },
+      { type: 99 },
+    ]) {
+      const answer = await send(payload)
+      expect(answer.type).toBe(4)
+      expect(answer.data?.flags).toBe(64)
+      expect(answer.data?.content).toContain('/goat')
+    }
+    expect(await send({ type: 4, data: { name: 'goat', type: 1 } })).toEqual({ type: 8, data: { choices: [] } })
+    expect(logs).toEqual(['[discord-interactions] unhandled interaction type 99'])
+  })
+
+  test('failing handlers still reply and log without secrets', async () => {
+    const token = 'interaction-secret-token'
+    const registry = new InteractionRegistry()
+      .chatInput('throws', (interaction) => {
+        throw new TypeError(`bad ${interaction.token}\n    at ${interaction.token}.ts:1:1`)
+      })
+      .chatInput('rejects', async () => {
+        throw new Error(token)
+      })
+      .chatInput('hangs', () => new Promise<CommandResponse>(() => {}))
+      .chatInput('wrong', () => updateMessage({ content: 'x' }) as unknown as CommandResponse)
+      .autocomplete('throws', () => {
+        throw new Error(token)
+      })
+      .component('throws', () => {
+        throw new Error(token)
+      })
+      .modal('throws', () => {
+        throw new Error(token)
+      })
+    const { send, logs } = await interactionClient(registry)
+
+    for (const payload of [
+      { type: 2, data: { name: 'throws', type: 1 } },
+      { type: 2, data: { name: 'rejects', type: 1 } },
+      { type: 2, data: { name: 'hangs', type: 1 } },
+      { type: 2, data: { name: 'wrong', type: 1 } },
+      { type: 3, data: { custom_id: 'throws', component_type: 2 } },
+      { type: 5, data: { custom_id: 'throws', components: [] } },
+    ]) {
+      const answer = await send({ ...payload, token })
+      expect(answer.type).toBe(4)
+      expect(answer.data?.flags).toBe(64)
+      expect(answer.data?.content).toBe('Something went wrong. Try again.')
+    }
+    expect(await send({ type: 4, token, data: { name: 'throws', type: 1 } })).toEqual({
+      type: 8,
+      data: { choices: [] },
+    })
+
+    expect(logs).toHaveLength(7)
+    expect(logs[0]).toContain('command handler "throws" failed: TypeError at discord-launch.test.ts:')
+    expect(logs[2]).toContain('HandlerTimeoutError')
+    expect(logs[3]).toContain('InvalidResponseError')
+    expect(logs.join('\n')).not.toContain(token)
+  })
+
+  test('registering the same handler key twice fails', () => {
+    const registry = createGameInteractions()
+    expect(() => registry.chatInput('goat', () => privateMessage('x'))).toThrow(/already registered/)
+  })
+
+  test('autocomplete results are capped at 25 choices', () => {
+    const choices = Array.from({ length: 30 }, (_, i) => ({ name: `c${i}`, value: i }))
+    expect(autocompleteResult(choices).data.choices).toHaveLength(25)
   })
 })
 

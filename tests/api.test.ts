@@ -304,6 +304,68 @@ describe('API Bearer Auth, Framing Headers, Discord Sign-in & Leaderboards', () 
     expect(unconfigured.status).toBe(503)
   })
 
+  test('Discord OAuth: failures log Discord\'s error code and never the secret, code or token', async () => {
+    const SITE = 'https://95.179.178.176'
+    const SECRET = 'client-secret-value'
+    const TOKEN = 'access-token-value'
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url === 'https://discord.com/api/oauth2/token') {
+        const code = new URLSearchParams(String(init?.body ?? '')).get('code')
+        if (code === 'accepted-code') return Response.json({ access_token: TOKEN })
+        if (code === 'offline-code') throw new TypeError(`could not send ${SECRET}`)
+        if (code === 'odd-code') return Response.json({ error: SECRET }, { status: 400 })
+        return Response.json({ error: 'invalid_client', error_description: SECRET }, { status: 401 })
+      }
+      return Response.json({ message: `bad ${TOKEN}`, code: 50014 }, { status: 401 })
+    }) as typeof fetch
+    const app = createTestApi({ fetchImpl })
+    const env: ServerEnv = {
+      APP_ORIGIN: SITE,
+      DISCORD_CLIENT_ID: '1585867497284968541',
+      DISCORD_CLIENT_SECRET: SECRET,
+      db: createTestDatabase(),
+      serveSite: serveTestSite,
+    }
+    const logged: string[] = []
+    const realWarn = console.warn
+    console.warn = (...args: unknown[]) => {
+      logged.push(args.join(' '))
+    }
+    try {
+      const callback = (code: string) =>
+        app.fetch(
+          new Request(`${SITE}/api/discord/callback?code=${code}&state=s1`, {
+            headers: { Cookie: 'discord_oauth_state=s1' },
+          }),
+          env,
+        )
+      for (const code of ['refused-code', 'accepted-code', 'offline-code', 'odd-code']) {
+        expect((await callback(code)).status).toBe(502)
+      }
+      const activity = await app.fetch(
+        new Request(`${SITE}/api/discord/token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: SITE },
+          body: JSON.stringify({ code: 'refused-code' }),
+        }),
+        env,
+      )
+      expect(activity.status).toBe(502)
+    } finally {
+      console.warn = realWarn
+    }
+    expect(logged).toEqual([
+      '[discord-oauth] callback: token exchange failed: HTTP 401 invalid_client',
+      '[discord-oauth] callback: /users/@me failed: HTTP 401 50014',
+      '[discord-oauth] callback: token exchange failed: request failed (TypeError)',
+      '[discord-oauth] callback: token exchange failed: HTTP 400',
+      '[discord-oauth] token: token exchange failed: HTTP 401 invalid_client',
+    ])
+    const all = logged.join('\n')
+    for (const hidden of [SECRET, TOKEN, 'refused-code', 'accepted-code']) expect(all).not.toContain(hidden)
+  })
+
   test('Discord Activity: server binds session to the Discord user and name; proxy origin gets writes', async () => {
     const CLIENT_ID = '1585867497284968541'
     const SITE = 'https://95.179.178.176'
