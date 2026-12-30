@@ -70,26 +70,48 @@ interface DiscordProfile {
   avatarUrl: string | null
 }
 
+/** Receives a log-safe description of why a Discord request failed. */
+type DiscordFailureReporter = (reason: string) => void
+
+/** HTTP status plus Discord's error code. Free-text fields are left out so no credential can leak. */
+async function describeDiscordRefusal(res: Response): Promise<string> {
+  const body = (await res.json().catch(() => null)) as { error?: unknown; code?: unknown } | null
+  const error = typeof body?.error === 'string' && /^[a-z_]{1,40}$/.test(body.error) ? body.error : null
+  const code = typeof body?.code === 'number' && Number.isInteger(body.code) ? String(body.code) : null
+  const detail = error ?? code
+  return detail ? `HTTP ${res.status} ${detail}` : `HTTP ${res.status}`
+}
+
+function describeDiscordException(err: unknown): string {
+  const name = err instanceof Error && /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : 'Error'
+  return `request failed (${name})`
+}
+
 /** Asks Discord who owns an Activity access token. Returns null when Discord refuses it. */
 async function fetchDiscordProfile(
   accessToken: string,
   fetchImpl: typeof fetch,
+  onFailure?: DiscordFailureReporter,
 ): Promise<DiscordProfile | null> {
-  if (!accessToken || accessToken.length > 256) return null
+  const failed = (reason: string) => {
+    onFailure?.(reason)
+    return null
+  }
+  if (!accessToken || accessToken.length > 256) return failed('unusable access token')
   try {
     const res = await fetchImpl('https://discord.com/api/users/@me', {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(8_000),
     })
-    if (!res.ok) return null
+    if (!res.ok) return onFailure ? failed(await describeDiscordRefusal(res)) : null
     const user = (await res.json()) as {
       id?: unknown
       username?: unknown
       global_name?: unknown
       avatar?: unknown
     }
-    if (typeof user.id !== 'string' || !/^\d{5,32}$/.test(user.id)) return null
-    if (typeof user.username !== 'string' || !user.username.trim()) return null
+    if (typeof user.id !== 'string' || !/^\d{5,32}$/.test(user.id)) return failed('invalid profile')
+    if (typeof user.username !== 'string' || !user.username.trim()) return failed('invalid profile')
     const globalName =
       typeof user.global_name === 'string' && user.global_name.trim()
         ? user.global_name.trim()
@@ -99,8 +121,8 @@ async function fetchDiscordProfile(
         ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64`
         : null
     return { id: user.id, username: user.username, globalName, avatarUrl }
-  } catch {
-    return null
+  } catch (err) {
+    return failed(describeDiscordException(err))
   }
 }
 
@@ -125,7 +147,12 @@ async function exchangeDiscordCode(opts: {
   code: string
   redirectUri?: string
   fetchImpl: typeof fetch
+  onFailure?: DiscordFailureReporter
 }): Promise<string | null> {
+  const failed = (reason: string) => {
+    opts.onFailure?.(reason)
+    return null
+  }
   try {
     const res = await opts.fetchImpl(DISCORD_OAUTH_TOKEN_URL, {
       method: 'POST',
@@ -138,11 +165,13 @@ async function exchangeDiscordCode(opts: {
         ...(opts.redirectUri ? { redirect_uri: opts.redirectUri } : {}),
       }).toString(),
     })
-    if (!res.ok) return null
+    if (!res.ok) return failed(await describeDiscordRefusal(res))
     const data = (await res.json().catch(() => null)) as { access_token?: unknown } | null
-    return typeof data?.access_token === 'string' && data.access_token ? data.access_token : null
-  } catch {
-    return null
+    return typeof data?.access_token === 'string' && data.access_token
+      ? data.access_token
+      : failed('no access token in response')
+  } catch (err) {
+    return failed(describeDiscordException(err))
   }
 }
 
@@ -522,17 +551,25 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
       )
     }
     const fetchImpl = options?.fetchImpl ?? fetch
+    let failure = 'token exchange or /users/@me failed'
     const accessToken = await exchangeDiscordCode({
       clientId,
       clientSecret,
       code,
       redirectUri: `${origin}/api/discord/callback`,
       fetchImpl,
+      onFailure: (reason) => {
+        failure = `token exchange failed: ${reason}`
+      },
     })
-    const profile = accessToken ? await fetchDiscordProfile(accessToken, fetchImpl) : null
+    const profile = accessToken
+      ? await fetchDiscordProfile(accessToken, fetchImpl, (reason) => {
+          failure = `/users/@me failed: ${reason}`
+        })
+      : null
     if (!profile) {
       return fail(
-        'token exchange or /users/@me failed',
+        failure,
         'Discord login failed',
         'Discord did not confirm the sign-in. Start the sign-in again.',
         502,
@@ -566,7 +603,13 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     const code = typeof body.code === 'string' ? body.code.trim() : ''
     if (!code || code.length > 1024) return c.json({ error: 'Missing code.' }, 400)
     const fetchImpl = options?.fetchImpl ?? fetch
-    const accessToken = await exchangeDiscordCode({ clientId, clientSecret, code, fetchImpl })
+    const accessToken = await exchangeDiscordCode({
+      clientId,
+      clientSecret,
+      code,
+      fetchImpl,
+      onFailure: (reason) => console.warn(`[discord-oauth] token: token exchange failed: ${reason}`),
+    })
     if (!accessToken) return c.json({ error: 'Discord login failed.' }, 502)
     return c.json({ access_token: accessToken })
   })
