@@ -7,14 +7,14 @@
 //   DATA_DIR                 Folder for the SQLite file (default ./data)
 //   STATIC_DIR               Built client folder (default ./dist/client)
 //   ADMIN_METRICS_SECRET     Optional secret for GET /api/admin/metrics
-//   DISCORD_CLIENT_ID        Discord Activity app id
+//   DISCORD_CLIENT_ID        Discord Activity app id (defaults to VITE_DISCORD_CLIENT_ID)
 //   DISCORD_CLIENT_SECRET    Discord Activity app secret (stays on the server)
 //   DISCORD_BOT_TOKEN        Bot token: registers the App Launcher entry point and /goat at startup
 //   DISCORD_PUBLIC_KEY       App Public Key (hex): verifies signed /api/discord/interactions requests
 
 import { resolve, sep } from 'node:path'
 import { createWorkerApp, type WorkerEnv } from '../worker/index'
-import { syncDiscordCommands } from './discord-commands'
+import { discordApplicationId, syncDiscordCommands } from './discord-commands'
 import { SqliteD1 } from './d1-sqlite'
 import { REALTIME_PATH, RealtimeHub } from './realtime'
 
@@ -75,7 +75,7 @@ hub.start()
 const env: WorkerEnv = {
   APP_ORIGIN: process.env.APP_ORIGIN?.trim() || undefined,
   ADMIN_METRICS_SECRET: process.env.ADMIN_METRICS_SECRET?.trim() || undefined,
-  DISCORD_CLIENT_ID: process.env.DISCORD_CLIENT_ID?.trim() || undefined,
+  DISCORD_CLIENT_ID: discordApplicationId(process.env),
   DISCORD_CLIENT_SECRET: process.env.DISCORD_CLIENT_SECRET?.trim() || undefined,
   DISCORD_BOT_TOKEN: process.env.DISCORD_BOT_TOKEN?.trim() || undefined,
   DISCORD_PUBLIC_KEY: process.env.DISCORD_PUBLIC_KEY?.trim() || undefined,
@@ -136,5 +136,5 @@ if (env.DISCORD_CLIENT_ID && env.DISCORD_BOT_TOKEN) {
   }
   void registerCommands(1)
 } else {
-  console.log('[discord-commands] Set DISCORD_CLIENT_ID and DISCORD_BOT_TOKEN to register the launch commands.')
+  console.log('[discord-commands] Set DISCORD_CLIENT_ID or VITE_DISCORD_CLIENT_ID and DISCORD_BOT_TOKEN to register the launch commands.')
 }

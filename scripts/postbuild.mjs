@@ -1,6 +1,7 @@
 // Strips hidden files and source maps from dist/ so Freebuff Sites accepts the bundle.
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 function clean(dir) {
   if (!existsSync(dir)) return
@@ -14,4 +15,4 @@ function clean(dir) {
   }
 }
 
-clean(new URL('../dist', import.meta.url).pathname)
+clean(fileURLToPath(new URL('../dist', import.meta.url)))
