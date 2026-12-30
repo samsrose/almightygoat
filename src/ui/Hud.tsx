@@ -472,7 +472,7 @@ export function Hud(props: {
                   ? 'Open'
                   : props.connectionStatus === 'connected'
                     ? 'Live'
-                    : 'Local'}
+                    : 'Reconnecting'}
             </span>
           </div>
         </div>

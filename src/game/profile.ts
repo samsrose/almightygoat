@@ -1,8 +1,10 @@
 // A player's progress across worlds: bests, bosses, tutorial, settings and a summary of
-// each saved world. Shared by the client and the worker so both merge it the same way:
+// each saved world. Shared by the client and the server so both merge it the same way:
 // every merge keeps the better of the two, so neither side can lose progress.
 
 import { BOARD_IDS, type BoardId } from './leaderboards'
+import type { PlayerSeat } from './player-seat'
+import type { GameMode } from './types'
 
 export const PROFILE_VERSION = 1
 export const MAX_WORLD_SLOTS = 16
@@ -118,4 +120,29 @@ export function mergeProfiles(aRaw: unknown, bRaw: unknown): PlayerProfile {
   }
   out.worlds = trimWorlds(worlds)
   return out
+}
+
+/** Raises a profile's bests from a run. Creative worlds count for nothing. True when any rose. */
+export function raiseBests(profile: PlayerProfile, mode: GameMode, seat: PlayerSeat): boolean {
+  if (mode === 'creative') return false
+  let gained = false
+  const raise = (board: BoardId, value: number) => {
+    if (value <= profile.bests[board]) return
+    profile.bests[board] = value
+    gained = true
+  }
+  if (mode === 'survival') {
+    raise('global', seat.actor.score)
+    raise('days', seat.day)
+  }
+  if (mode === 'score_rush' && seat.scoreRushDone) raise('score_rush', seat.scoreRushFinalScore)
+  raise('depth', -seat.telemetry.deepestPlaneReached)
+  for (const kind of seat.telemetry.bossesSlain) {
+    if (!profile.bossesDefeated.includes(kind)) {
+      profile.bossesDefeated = [...profile.bossesDefeated, kind]
+      gained = true
+    }
+  }
+  raise('bosses', profile.bossesDefeated.length)
+  return gained
 }

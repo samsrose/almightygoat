@@ -260,7 +260,7 @@ export class FreebuffGameSDK {
   private hashToken: string | null = null
   /** The signed Freebuff identity Community handed over (fb:init / fb:token), if signed in. */
   private bridgeJwt: string | null = null
-  /** The guest whose progress the worker merged into the signed-in account this visit. */
+  /** The guest whose progress the server merged into the signed-in account this visit. */
   mergedGuestId: string | null = null
 
   constructor(gameId = GAME_ID, version = GAME_VERSION) {
@@ -383,18 +383,18 @@ export class FreebuffGameSDK {
         const bridged = this.bridgeJwt ?? this.hashToken ?? undefined
         const discordToken = bridged || inDiscordActivityFrame() ? null : readStoredDiscordSession()
         if (bridged) {
-          await this.mintWorkerSession({ bridgeToken: bridged })
+          await this.mintServerSession({ bridgeToken: bridged })
         } else if (discordToken) {
-          const restored = await this.mintWorkerSession({
+          const restored = await this.mintServerSession({
             sessionToken: discordToken,
             mergeGuest: false,
           })
           if (!restored) {
             clearStoredDiscordSession()
-            await this.mintWorkerSession()
+            await this.mintServerSession()
           }
         } else {
-          await this.mintWorkerSession()
+          await this.mintServerSession()
         }
         this.state = { ...this.state, ready: true }
         this.emit()
@@ -455,7 +455,7 @@ export class FreebuffGameSDK {
           this.emit()
           if (settled) {
             // Community answered after the 600 ms fallback started a guest session: switch to the account.
-            if (signedIn) void this.mintWorkerSession({ bridgeToken: this.bridgeJwt ?? undefined })
+            if (signedIn) void this.mintServerSession({ bridgeToken: this.bridgeJwt ?? undefined })
           } else {
             void finish()
           }
@@ -464,7 +464,7 @@ export class FreebuffGameSDK {
             const wasSignedIn = this.bridgeJwt !== null
             this.bridgeJwt = data.token
             if (!wasSignedIn && settled) {
-              void this.mintWorkerSession({ bridgeToken: data.token })
+              void this.mintServerSession({ bridgeToken: data.token })
               return
             }
             this.state = {
@@ -531,7 +531,7 @@ export class FreebuffGameSDK {
     }, ms)
   }
 
-  private async mintWorkerSession(
+  private async mintServerSession(
     opts: {
       bridgeToken?: string
       discordAccessToken?: string
@@ -614,7 +614,7 @@ export class FreebuffGameSDK {
    */
   async signInWithDiscord(accessToken: string): Promise<boolean> {
     if (this.state.player.authenticated) return false
-    const ok = await this.mintWorkerSession({ discordAccessToken: accessToken })
+    const ok = await this.mintServerSession({ discordAccessToken: accessToken })
     return ok && this.state.player.authenticated && this.state.player.userId.startsWith('discord:')
   }
 
@@ -624,7 +624,7 @@ export class FreebuffGameSDK {
    */
   async adoptSessionToken(sessionToken: string): Promise<boolean> {
     if (this.state.player.authenticated) return false
-    const ok = await this.mintWorkerSession({ sessionToken })
+    const ok = await this.mintServerSession({ sessionToken })
     return ok && this.state.player.authenticated && this.state.player.userId.startsWith('discord:')
   }
 
@@ -648,7 +648,7 @@ export class FreebuffGameSDK {
     }
     writeLocalGuest(this.state.player)
     this.emit()
-    await this.mintWorkerSession()
+    await this.mintServerSession()
   }
 
   syncParams(params: GameSyncParams): void {

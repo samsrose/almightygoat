@@ -6,7 +6,7 @@ WORKDIR /app
 ARG VITE_DISCORD_CLIENT_ID=
 ARG VITE_GAME_ID=minicraft-skyward
 ARG VITE_GAME_VERSION=1.0.0
-ARG VITE_SITE_URL=https://minicraft-skyward.freebuff.site/
+ARG VITE_SITE_URL=https://webprojecthosting.com/
 ENV VITE_DISCORD_CLIENT_ID=$VITE_DISCORD_CLIENT_ID \
     VITE_GAME_ID=$VITE_GAME_ID \
     VITE_GAME_VERSION=$VITE_GAME_VERSION \
@@ -29,7 +29,6 @@ COPY --from=build /app/package.json ./
 COPY --from=build /app/tsconfig.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/src ./src
-COPY --from=build /app/freebuff-realtime ./freebuff-realtime
 COPY --from=build /app/dist ./dist
 
 EXPOSE 3000

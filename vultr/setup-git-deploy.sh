@@ -2,7 +2,8 @@
 # One-time setup: the Vultr server pulls code only from GitHub, and GitHub
 # Actions deploys to it after the compile/test job passes.
 # Run from your computer:  vultr/setup-git-deploy.sh [SERVER_IP]
-# With a domain that points at the server:
+# The site address defaults to https://webprojecthosting.com. For another address
+# that points at the server:
 #   SITE_URL=https://game.example.com vultr/setup-git-deploy.sh SERVER_IP
 #
 # What it does:
@@ -26,7 +27,7 @@ set -euo pipefail
 HOST="${1:-95.179.178.176}"
 KEY="${SSH_KEY:-$HOME/.ssh/vultr_debian}"
 ACTIONS_KEY="${ACTIONS_KEY:-$HOME/.ssh/almighty_actions}"
-SITE="${SITE_URL:-https://$HOST}"
+SITE="${SITE_URL:-https://webprojecthosting.com}"
 APP_DIR="/srv/almighty-game"
 BARE_DIR="/srv/git/almighty-game.git"
 DEPLOY_CMD="/usr/local/bin/almighty-deploy"

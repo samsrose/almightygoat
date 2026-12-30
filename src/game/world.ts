@@ -223,6 +223,12 @@ export class MultiPlaneWorld {
     return { broken: false, progress: next / maxHp }
   }
 
+  setTileDamage(plane: PlaneId, tx: number, ty: number, damage: number): void {
+    const key = `${plane}:${tx}:${ty}`
+    if (damage > 0) this.tileDamage.set(key, damage)
+    else this.tileDamage.delete(key)
+  }
+
   getTileDamageRatio(plane: PlaneId, tx: number, ty: number): number {
     const dmg = this.tileDamage.get(`${plane}:${tx}:${ty}`)
     if (!dmg) return 0
@@ -359,7 +365,7 @@ export class MultiPlaneWorld {
     return false
   }
 
-  /** Export compact chunk-diff records suitable for D1 storage & Realtime delta sync */
+  /** Export compact chunk-diff records for storage */
   exportDiffs(): TileDiff[] {
     const out: TileDiff[] = []
     for (const [chunkKey, bucket] of this.chunkDiffs) {
@@ -379,6 +385,14 @@ export class MultiPlaneWorld {
       }
     }
     return out
+  }
+
+  /** Makes the edits exactly these, undoing any others. */
+  replaceEdits(edits: TileDiff[]): void {
+    for (const { plane, tx, ty } of this.exportDiffs()) {
+      this.setTile(plane, tx, ty, this.generated.planes[plane][ty * WORLD_SIZE + tx] as TileId)
+    }
+    this.applyDiffs(edits)
   }
 
   applyDiffs(diffs: TileDiff[]): void {

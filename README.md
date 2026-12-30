@@ -4,26 +4,27 @@ Top-down survival crafting in a 16x16 pixel world. Chop, mine and craft better
 tools, build with ladders across 9 stacked planes (from the Abyss at -5 up to
 the Citadel at +3) and beat four multi-phase bosses. Modes: a tutorial,
 survival, creative and a 10-minute Score Rush, played solo, in the shared public
-world or in a private room with friends, with optional companion and rival
-bots. Canvas rendering with React for the menus, and a Hono Worker on Freebuff
-Sites with D1 and Sites Realtime.
+world or in a private room with friends. Canvas rendering with React for the
+menus. One Bun server runs the website and API (Hono), the database (SQLite)
+and the shared worlds (Colyseus).
 
 ## Run it
 
 ```sh
 bun install
-bun run dev   # Vite, the Worker, a local D1 and the realtime helper at http://127.0.0.1:5189
+bun run dev   # the page and the game server at http://127.0.0.1:5189
 ```
 
-`vite.config.ts` starts the realtime helper (`freebuff-realtime/wrangler.jsonc`)
-inside the dev server, so one process is enough. Open the address Vite prints: locally the Worker accepts writes only from the
-page's own loopback origin.
+`scripts/dev.ts` starts Vite and the real game server together; Vite passes
+`/api` and `/colyseus` on to it. The local database is `data/game.sqlite`. Open
+the address with `127.0.0.1`, not `localhost`: the server accepts writes only
+from its own address. A development run never registers commands with Discord.
 
 ```sh
-bun run test        # bun test tests: world, crafting, bosses, bots, saves, leaderboards, Worker
+bun run test        # bun test tests: world, crafting, bosses, bots, saves, leaderboards, API, shared worlds
 bun run typecheck
 bun run bench
-bun run build       # dist/client and dist/worker/index.js
+bun run build       # dist/client
 ```
 
 ## Remix it: where to change things
@@ -35,7 +36,7 @@ Start with `src/game/engine.ts` (the game loop and rules) and
   Open Graph tags), the title lockup in `src/ui/TitleOverlay.tsx` (`mb-logo`),
   and the two UI themes (Forest and Meadow) as tokens at the top of
   `src/index.css`. The game id is `VITE_GAME_ID` in `.env` (see
-  `.env.example`) for the client and `gameId` in `src/worker/index.ts`.
+  `.env.example`) for the client and `gameId` in `src/server/api/index.ts`.
 - **Content**: tiles, planes and world size in `src/game/types.ts`; items and
   tool tiers in `src/game/items.ts`; recipes in `src/game/recipes.ts`; bosses
   and their drops in `src/game/bosses.ts`; quests in `src/game/quests.ts`; bot
@@ -49,59 +50,64 @@ Start with `src/game/engine.ts` (the game loop and rules) and
 
 ## Saves, leaderboards and accounts
 
-The Worker (`src/worker/index.ts`) creates its D1 tables on first use:
+The database (`src/server/database.ts`) creates its tables when it opens:
 `player_profiles`, `world_saves` (up to 16 world slots a player, 600 KB each),
-`worlds` and `world_chunks` (tile edits to shared worlds), `scores`,
-`guest_merges`, `feedback`, `telemetry_events` and `bot_stats`, plus
-`fb_game_sessions` from `src/worker/verify-game-token.ts`. Saves are kept in
+`worlds`, `world_chunks` and `world_state` (shared worlds), `scores`,
+`guest_merges`, `feedback`, `telemetry_events` and `bot_stats`, and
+`fb_game_sessions`, used by `src/server/api/verify-game-token.ts`. Saves are kept in
 localStorage as well and the two copies merge (`src/net/progress.ts`).
 
-Boards are defined in `src/game/leaderboards.ts`, read by both the Worker and
+Boards are defined in `src/game/leaderboards.ts`, read by both the server and
 the home screen: best survival score (`global`, up to 2,000,000), best Score
 Rush (`score_rush`, up to 60,000), bosses defeated (`bosses`, up to 4), deepest
 plane (`depth`, up to 5) and days survived (`days`, up to 20,000). Values out
 of range are refused; each player keeps one best row per board.
 
 Accounts use the `fb-game-v1` bridge in `src/sdk/freebuff-game-sdk.ts`. Inside
-Freebuff Community the Worker verifies the bridge token (`POST /api/session`)
+Freebuff Community the server verifies the bridge token (`POST /api/session`)
 and the player is `fb:<sub>` under their Freebuff handle. Elsewhere the player
 is a guest whose session token is stored in localStorage and renewed on each
 visit (30 days), so the guest keeps the same id. The first time that browser
 plays signed in, `/api/session` merges the guest into the account once
-(`src/worker/merge-guest.ts`): the profile merges, each world keeps the
+(`src/server/api/merge-guest.ts`): the profile merges, each world keeps the
 longer-played copy, and leaderboard bests move over.
 
-Deploying to Freebuff Sites creates the D1 database declared in
-`wrangler.jsonc` and sets `APP_ORIGIN`; the game needs no keys or secrets.
 `GET /api/admin/metrics` answers only when the `ADMIN_METRICS_SECRET` secret is set
 and the request's `x-admin-secret` header matches it; otherwise it returns 401.
 
 ## Multiplayer
 
-Worlds are realtime rooms: the shared public world is `world-main` and private
-worlds are `room-<CODE>` (the Worker accepts names matching `ROOM_RE`). Each
-world's terrain comes from a seed derived from its name, and every tile edit is
-sent to `POST /api/world/:id/edit`, stored as chunk patches in D1 and published
-to the room as `tile_diff`; a joiner loads the patches with
-`GET /api/world/:id`. Players send their position about 10 times a second, and
-the elected host (`electHost` in `src/net/protocol.ts`) broadcasts a world
-keyframe every 2.5 s for bosses and time of day (`src/net/multiplayer.ts`).
+Shared worlds are Colyseus rooms (`src/server/world-room.ts`), one per world and
+mode: the public world is `world-main` and private worlds are `room-<CODE>`. The
+server runs the same `GameEngine` as solo play and decides everything: movement,
+blocks, creatures, bosses, drops, bags, crafting, chests, quests and scores.
+Browsers only send what the player is trying to do.
 
-A remix should keep the ticket route `POST /api/realtime/ticket`, the room name
-pattern, frames under 12 KB, and `freebuff-realtime/worker.js` as a local
-helper only (never deploy it as the site's Worker).
+- `src/net/world-state.ts`: what everyone sees, synchronized 20 times a second.
+- `src/net/room-protocol.ts`: messages, limits and room options. The server
+  checks every message against these shapes.
+- `src/session/room-session.ts`: the browser's side. It predicts the player's own
+  walking with the server's movement code (`src/game/movement.ts`), smooths
+  everything else, and reconnects by itself after a dropped connection or a
+  deploy.
+- `src/session/local-session.ts`: solo worlds and the tutorial, which run in the
+  browser and save through `/api/save`.
+- `src/server/world-store.ts`: saving. Blocks are written every 5 seconds,
+  players and world state every 20 seconds, on leaving, and at shutdown.
+
+A dropped player keeps their place for 30 seconds. Joining the same world from a
+second window moves the player there. Bosses in shared worlds come back about 10
+minutes after they fall, and everyone on that plane gets credit. Score Rush
+worlds start fresh and are not saved.
 
 ## Deploying
-
-Build, then publish with Freebuff Sites using `deploy.json` (the Worker at
-`dist/worker/index.js`, assets in `dist/client`, realtime on).
 
 ### Docker on Vultr (self-hosted)
 
 `Dockerfile` builds the client and runs a Bun server (`src/server/index.ts`)
-that serves `dist/client`, runs the same Hono app with SQLite in place of D1
-(`src/server/d1-sqlite.ts`), and handles realtime rooms in the same process
-(`src/server/realtime.ts`). The SQLite file lives in `/data`.
+that serves `dist/client`, the API with SQLite (`src/server/database.ts`), and
+the Colyseus rooms in the same process (`src/server/game-server.ts`). The SQLite
+file lives in `/data`.
 
 ```sh
 docker build \
@@ -118,7 +124,7 @@ docker run -d --name almighty-game --restart unless-stopped \
   almighty-game
 ```
 
-Set `APP_ORIGIN` to your public HTTPS origin. The Worker refuses writes from
+Set `APP_ORIGIN` to your public HTTPS origin. The server refuses writes from
 other origins. Put Caddy in front for HTTPS (`/etc/caddy/Caddyfile`):
 
 ```
@@ -137,7 +143,7 @@ login and a non-root `deploy` user.
 Notes: rooms live in the memory of one container, so run one container for
 live multiplayer. Local check: `bun run build && bun run start`, then open
 `http://127.0.0.1:3000`. Inside the Discord Activity proxy, API writes and
-realtime tickets are allowed from `https://<client id>.discordsays.com` when
+room connections are allowed from `https://<client id>.discordsays.com` when
 `DISCORD_CLIENT_ID` is set on the server.
 
 ### Deploy from GitHub with GitHub Actions
@@ -166,8 +172,9 @@ One-time setup, run on your computer. It needs SSH root access with the key
 (`vultr/setup-debian-docker.sh` installs them), and a local `.env`:
 
 ```sh
-vultr/setup-git-deploy.sh 203.0.113.10
-# or with a domain whose DNS points at the server:
+# The site address defaults to https://webprojecthosting.com:
+vultr/setup-git-deploy.sh
+# or for another server and a domain whose DNS points at it:
 SITE_URL=https://game.example.com vultr/setup-git-deploy.sh 203.0.113.10
 ```
 
@@ -236,15 +243,16 @@ scope and plays under their Discord name and avatar:
   Discord session are ignored. Saves and leaderboard rows belong to the
   Discord user (leaderboards show the handle derived from the Discord
   username), and progress made as a guest in that browser moves over on the
-  first Discord sign-in. If Discord does not answer within 12 seconds or
-  sign-in fails, the game falls back to a normal guest who can pick a name.
+  first Discord sign-in. If an automatic step takes over 12 seconds, the
+  permission popup gets no answer for 5 minutes, or sign-in fails, the game
+  falls back to a normal guest who can pick a name.
   Outside Discord the game works as before, plus the optional **Sign in with
   Discord** link described below.
 - **Private rooms from the voice channel.** The room code comes from the
   Discord channel id, so friends in the same voice channel land in one world.
-- **Realtime through the Discord proxy.** API writes and realtime tickets from
-  `https://<client id>.discordsays.com` are accepted, and tickets are bound to
-  that Discord origin, so the WebSocket runs through the same proxy.
+- **Shared worlds through the Discord proxy.** The server accepts API writes and
+  room connections from `https://<client id>.discordsays.com`, and the browser
+  opens its WebSocket (`/colyseus`) on that same address.
 - `POST /api/discord/token` swaps the OAuth code for an access token on the
   server, so the client secret never reaches the browser. The page then posts
   the token to `/api/session`, which accepts a Discord token only from the
@@ -333,7 +341,7 @@ node --env-file-if-exists=.env --experimental-strip-types src/server/discord-ent
 
 The check accepts Discord's default launch description. Registration applies
 the project's name, description and handler. Neither command changes `/goat`.
-Vite and the Cloudflare Worker do not run registration on startup.
+`bun run dev` does not run registration on startup.
 
 When the Bun server starts with an application ID and `DISCORD_BOT_TOKEN`, it
 runs `syncDiscordCommands` (`src/server/discord-commands.ts`). It lists the
@@ -358,7 +366,7 @@ The server `.env` (`/srv/almighty-game/.env`) needs:
   verify signed `POST /api/discord/interactions` requests.
 - `DISCORD_BOT_TOKEN` — Discord Bot token; at server start it registers the App
   Launcher entry point command and the `/goat` slash command with Discord.
-- `APP_ORIGIN` — public HTTPS origin (`https://95.179.178.176`). The redirect
+- `APP_ORIGIN` — public HTTPS origin (`https://webprojecthosting.com`). The redirect
   routes build the OAuth `redirect_uri` from it.
 
 `vultr/setup-git-deploy.sh` writes these from your local `.env` (it copies
@@ -382,7 +390,7 @@ run `ssh vultr-docker almighty-deploy`).
    `DISCORD_BOT_TOKEN` (reset it first only if you do not have it). Keep both
    on the server only.
 4. Under **OAuth2 > Redirects**, add
-   `https://95.179.178.176/api/discord/callback` (replace the host with your
+   `https://webprojecthosting.com/api/discord/callback` (replace the host with your
    domain if you use one). This makes the `/api/discord/login` redirect work.
 5. Deploy, and make sure the server has `DISCORD_PUBLIC_KEY` and
    `DISCORD_BOT_TOKEN` (push to `main`, then rerun `vultr/setup-git-deploy.sh`
@@ -390,13 +398,13 @@ run `ssh vultr-docker almighty-deploy`).
    `DISCORD_PUBLIC_KEY: set`, `DISCORD_BOT_TOKEN: set` and a
    `[discord-commands]` line with the command sync result.
 6. Under **General Information > Interactions Endpoint URL**, enter
-   `https://95.179.178.176/api/discord/interactions` and save. Discord sends a
+   `https://webprojecthosting.com/api/discord/interactions` and save. Discord sends a
    signed PING and only saves the URL when the server has the matching
    `DISCORD_PUBLIC_KEY`.
 7. Run `npm run discord:entry-point` to register the global entry point. This
    covers registration only. Test the URL mapping by opening the
    Activity in Discord.
-8. Add the app to your server: open `https://95.179.178.176/api/discord/login`
+8. Add the app to your server: open `https://webprojecthosting.com/api/discord/login`
    in a browser (or click **Sign in with Discord** on the title screen), pick
    your server, and approve. The bot joins that server (with the
    `applications.commands` scope that `/goat` and the App Launcher need) and

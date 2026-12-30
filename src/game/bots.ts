@@ -195,7 +195,6 @@ export function createBots(world: MultiPlaneWorld): {
       handle: cfg.handle,
       displayName: cfg.displayName,
       isBot: true,
-      isLocal: false,
       botRole: cfg.role,
       plane: 0,
       x,

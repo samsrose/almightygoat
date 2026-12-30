@@ -1,12 +1,17 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
+import { checkBoardValue, isBoardId, type BoardId } from '../../game/leaderboards'
+import { normalizeProfile, SLOT_RE } from '../../game/profile'
+import { isPrivateSlot } from '../../game/save'
+import type { GameDatabase, SqlStatement } from '../database'
+import { mergeGuestIntoAccount } from './merge-guest'
 import {
-  createRealtimeTicket,
-  publishRealtime,
-} from '../../freebuff-realtime/server.js'
-import { checkBoardValue, isBoardId, type BoardId } from '../game/leaderboards'
-import { mergeProfiles, normalizeProfile, SLOT_RE } from '../game/profile'
-import { findMergedAccount, MAX_SAVES_PER_PLAYER, mergeGuestIntoAccount } from './merge-guest'
+  mergeStoredProfile,
+  readWorldSave,
+  recordBest,
+  scoreOwner,
+  writeWorldSave,
+} from './player-records'
 import {
   answerDiscordInteraction,
   verifyDiscordInteractionSignature,
@@ -14,16 +19,17 @@ import {
 import {
   FREEBUFF_FRAME_ANCESTORS_CSP,
   createGameSessionStore,
-  isLoopbackRequest,
   isSameOriginWrite,
   resolveExpectedOrigin,
   type JwkSet,
 } from './verify-game-token'
 
-export interface WorkerEnv {
-  ASSETS: Fetcher
-  DB?: D1Database
-  REALTIME?: DurableObjectNamespace
+/** Serves the built website for any path the API does not handle. */
+export type ServeSite = (request: Request) => Promise<Response>
+
+export interface ServerEnv {
+  db: GameDatabase
+  serveSite: ServeSite
   APP_ORIGIN?: string
   ADMIN_METRICS_SECRET?: string
   /** Discord application id; set together with DISCORD_CLIENT_SECRET to enable Discord Activity login. */
@@ -43,12 +49,9 @@ export interface SessionPlayer {
 }
 
 type AppContext = {
-  Bindings: WorkerEnv
   Variables: { player: SessionPlayer | null }
 }
 
-const REALTIME_PATH = '/.well-known/freebuff/realtime'
-const ROOM_RE = /^(public-[1-8]|room-[A-Z0-9]{4,8}|world-[a-z0-9-]{2,24})$/
 // Discord Activities embed the game from https://<client id>.discordsays.com inside discord.com.
 const CSP_FRAME_ANCESTORS = `${FREEBUFF_FRAME_ANCESTORS_CSP} https://discord.com https://*.discordsays.com`
 
@@ -194,73 +197,13 @@ function oauthMessagePage(page: {
   return new Response(html, { status: page.status, headers })
 }
 
-/** Biggest world save the worker keeps (packed tiles for a heavily built world). */
+/** Biggest world save the server keeps (packed tiles for a heavily built world). */
 const MAX_SAVE_BYTES = 600_000
 const MAX_PROFILE_BYTES = 16_384
 /** Score submissions a player may make per minute, across boards. */
 const SCORE_SUBMITS_PER_MINUTE = 30
 
-const initializedDbs = new WeakMap<D1Database, Promise<unknown>>()
-
-export function ensureSchema(db: D1Database): Promise<unknown> {
-  let pending = initializedDbs.get(db)
-  if (!pending) {
-    pending = db
-      .batch([
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS worlds (id TEXT PRIMARY KEY, seed INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT \'survival\', revision INTEGER NOT NULL DEFAULT 0, players_online INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)',
-        ),
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS world_chunks (world_id TEXT NOT NULL, plane INTEGER NOT NULL, chunk_x INTEGER NOT NULL, chunk_y INTEGER NOT NULL, patches TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (world_id, plane, chunk_x, chunk_y))',
-        ),
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS scores (id TEXT PRIMARY KEY, player_id TEXT NOT NULL, handle TEXT NOT NULL, display_name TEXT NOT NULL, board TEXT NOT NULL, score INTEGER NOT NULL, meta TEXT, created_at INTEGER NOT NULL)',
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS scores_board_idx ON scores(board, score DESC, created_at DESC)',
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS scores_player_idx ON scores(player_id, board)',
-        ),
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS world_saves (player_id TEXT NOT NULL, slot TEXT NOT NULL, data TEXT NOT NULL, play_sec INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (player_id, slot))',
-        ),
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS guest_merges (guest_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, account_handle TEXT NOT NULL, account_name TEXT NOT NULL, merged_at INTEGER NOT NULL)',
-        ),
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS player_profiles (player_id TEXT PRIMARY KEY, handle TEXT NOT NULL, display_name TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL)',
-        ),
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, player_id TEXT NOT NULL, context TEXT NOT NULL, vote TEXT NOT NULL, tags TEXT, note TEXT, created_at INTEGER NOT NULL)',
-        ),
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS telemetry_events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, player_id TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL)',
-        ),
-        db.prepare(
-          'CREATE TABLE IF NOT EXISTS bot_stats (id TEXT PRIMARY KEY, world_id TEXT NOT NULL, handle TEXT NOT NULL, role TEXT NOT NULL, metrics TEXT NOT NULL, created_at INTEGER NOT NULL)',
-        ),
-      ])
-      .catch((err) => {
-        initializedDbs.delete(db)
-        throw err
-      })
-    initializedDbs.set(db, pending)
-  }
-  return pending
-}
-
-function seedFromRoom(room: string): number {
-  let h = 2166136261 >>> 0
-  for (let i = 0; i < room.length; i++) {
-    h ^= room.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  return (h >>> 0) || 4205
-}
-
 function withFramingHeaders(res: Response): Response {
-  if (res.status === 101) return res
   const headers = new Headers(res.headers)
   headers.delete('X-Frame-Options')
   headers.set('Content-Security-Policy', CSP_FRAME_ANCESTORS)
@@ -269,16 +212,6 @@ function withFramingHeaders(res: Response): Response {
     statusText: res.statusText,
     headers,
   })
-}
-
-/** Who a player's scores belong to: themselves, or the account a guest was merged into. */
-async function scoreIdentity(
-  db: D1Database,
-  player: SessionPlayer | null,
-): Promise<SessionPlayer | null> {
-  if (!player || player.authenticated) return player
-  const account = await findMergedAccount(db, player.playerId)
-  return account ? { ...account, authenticated: true } : player
 }
 
 /** False unless the secret is set and matches; compared as SHA-256 digests, in constant time. */
@@ -299,13 +232,24 @@ async function metricsSecretMatches(
   return diff === 0
 }
 
-export interface CreateWorkerAppOptions {
+/** Whether a browser page may use the game's API and rooms: this site, or its Discord Activity. */
+export function isAllowedPage(request: Request, env: ServerEnv): boolean {
+  const origin = request.headers.get('origin')
+  if (!origin) return false
+  return (
+    origin === resolveExpectedOrigin(request, env) ||
+    discordActivityOrigin(request, env.DISCORD_CLIENT_ID) !== null
+  )
+}
+
+export interface CreateApiOptions {
   jwks?: JwkSet
   fetchImpl?: typeof fetch
   nowMs?: () => number
 }
 
-export function createWorkerApp(options?: CreateWorkerAppOptions) {
+export function createApi(env: ServerEnv, options?: CreateApiOptions) {
+  const { db } = env
   const app = new Hono<AppContext>()
   // Renewed on every visit, so a guest keeps the same player id (and their saves) between visits.
   const sessionTtlMs = 30 * 24 * 60 * 60_000
@@ -331,7 +275,7 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     nowMs: options?.nowMs,
   })
 
-  // CRITICAL Framing Headers Rule: NEVER send X-Frame-Options! Always allow Freebuff Community iframe!
+  // Discord Activities embed the game, so framing is governed by CSP frame-ancestors.
   app.use('*', async (c, next) => {
     await next()
     c.res = withFramingHeaders(c.res)
@@ -342,22 +286,8 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
       ok: true,
       gameId: 'minicraft-skyward',
       version: '1.0.0',
-      realtime: !!c.env.REALTIME,
-      db: !!c.env.DB,
     }),
   )
-
-  // Local WebSocket proxy for loopback Freebuff Realtime preview
-  app.get(REALTIME_PATH, (c) => {
-    if (
-      isLoopbackRequest(c.req.raw) &&
-      c.env.REALTIME &&
-      c.req.header('upgrade')?.toLowerCase() === 'websocket'
-    ) {
-      return c.env.REALTIME.get(c.env.REALTIME.idFromName('hub')).fetch(c.req.raw)
-    }
-    return c.json({ error: 'Not found.' }, 404)
-  })
 
   const smallBodies = bodyLimit({
     maxSize: 32_768,
@@ -382,24 +312,20 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
 
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'private, no-store')
-    const expectedOrigin = resolveExpectedOrigin(c.req.raw, c.env)
+    const expectedOrigin = resolveExpectedOrigin(c.req.raw, env)
     if (
       // Discord posts interactions server-to-server with no Origin header; the route checks
       // the Ed25519 signature instead of the origin.
       c.req.path !== '/api/discord/interactions' &&
       c.req.method !== 'GET' &&
       !isSameOriginWrite(c.req.raw, expectedOrigin) &&
-      !discordActivityOrigin(c.req.raw, c.env.DISCORD_CLIENT_ID)
+      !discordActivityOrigin(c.req.raw, env.DISCORD_CLIENT_ID)
     ) {
       return c.json({ error: 'Cross-origin request refused.' }, 403)
     }
 
-    if (c.env.DB) {
-      await ensureSchema(c.env.DB)
-    }
-
     // Authenticate exclusively via Authorization: Bearer <token> (zero cookies in cross-origin iframes!)
-    const user = await sessionStore.authenticateRequest(c.req.raw, expectedOrigin, c.env.DB)
+    const user = await sessionStore.authenticateRequest(c.req.raw, expectedOrigin, db)
     c.set(
       'player',
       user
@@ -424,14 +350,14 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
       /** The guest session this browser played under before signing in. */
       mergeGuestToken?: string
     }
-    const expectedOrigin = resolveExpectedOrigin(c.req.raw, c.env)
+    const expectedOrigin = resolveExpectedOrigin(c.req.raw, env)
     const fetchImpl = options?.fetchImpl ?? fetch
     // Discord Activity sign-in: the Discord account decides the player id, handle and
     // game name. A client cannot pick another name for a Discord session.
     let discord: DiscordProfile | null = null
     const hasBridgeToken = typeof body.bridgeToken === 'string' && body.bridgeToken.trim().length > 0
     if (typeof body.discordAccessToken === 'string' && body.discordAccessToken && !hasBridgeToken) {
-      if (!discordActivityOrigin(c.req.raw, c.env.DISCORD_CLIENT_ID)) {
+      if (!discordActivityOrigin(c.req.raw, env.DISCORD_CLIENT_ID)) {
         return c.json({ error: 'Discord login is only accepted inside the Discord Activity.' }, 403)
       }
       discord = await fetchDiscordProfile(body.discordAccessToken, fetchImpl)
@@ -455,7 +381,7 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
           : null,
       },
       expectedOrigin,
-      c.env.DB,
+      db,
     )
     if (!issued.ok) {
       return c.json({ error: issued.error }, issued.status)
@@ -465,7 +391,6 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     let mergedGuest = false
     if (
       issued.user.authenticated &&
-      c.env.DB &&
       expectedOrigin &&
       typeof body.mergeGuestToken === 'string' &&
       body.mergeGuestToken.startsWith('fbs_')
@@ -473,10 +398,10 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
       const guest = await sessionStore.authenticateRequest(
         new Request(c.req.url, { headers: { authorization: `Bearer ${body.mergeGuestToken}` } }),
         expectedOrigin,
-        c.env.DB,
+        db,
       )
       if (guest && !guest.authenticated) {
-        mergedGuest = await mergeGuestIntoAccount(c.env.DB, guest.playerId, issued.user, now())
+        mergedGuest = await mergeGuestIntoAccount(db, guest.playerId, issued.user, now())
       }
     }
 
@@ -488,7 +413,6 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
       authenticated: issued.user.authenticated,
       token: issued.token,
       expiresAt: exp,
-      realtime: !!c.env.REALTIME,
       mergedGuest,
     })
   })
@@ -499,9 +423,9 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
   // The OAuth2 redirect URI to allow in the Discord Developer Portal is
   // <APP_ORIGIN>/api/discord/callback.
   app.get('/api/discord/login', (c) => {
-    const clientId = c.env.DISCORD_CLIENT_ID?.trim()
-    const clientSecret = c.env.DISCORD_CLIENT_SECRET?.trim()
-    const origin = resolveExpectedOrigin(c.req.raw, c.env)
+    const clientId = env.DISCORD_CLIENT_ID?.trim()
+    const clientSecret = env.DISCORD_CLIENT_SECRET?.trim()
+    const origin = resolveExpectedOrigin(c.req.raw, env)
     if (!clientId || !clientSecret || !origin) {
       return oauthMessagePage({
         title: 'Discord login is not set up',
@@ -526,9 +450,9 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
   })
 
   app.get('/api/discord/callback', async (c) => {
-    const clientId = c.env.DISCORD_CLIENT_ID?.trim()
-    const clientSecret = c.env.DISCORD_CLIENT_SECRET?.trim()
-    const origin = resolveExpectedOrigin(c.req.raw, c.env)
+    const clientId = env.DISCORD_CLIENT_ID?.trim()
+    const clientSecret = env.DISCORD_CLIENT_SECRET?.trim()
+    const origin = resolveExpectedOrigin(c.req.raw, env)
     const clearStateCookie = `${DISCORD_OAUTH_STATE_COOKIE}=; ${oauthCookieAttrs(origin, 0)}`
     const retryCookie = `${DISCORD_OAUTH_RETRY_COOKIE}=1; ${oauthCookieAttrs(origin, 120)}`
     const clearRetryCookie = `${DISCORD_OAUTH_RETRY_COOKIE}=; ${oauthCookieAttrs(origin, 0)}`
@@ -626,7 +550,7 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
         502,
       )
     }
-    const issued = await sessionStore.issueSession({ discord: profile }, origin, c.env.DB)
+    const issued = await sessionStore.issueSession({ discord: profile }, origin, db)
     if (!issued.ok) {
       return fail(
         'could not create a game session',
@@ -645,8 +569,8 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
 
   // Discord Activity login: swap the OAuth code for an access token (the client secret stays here).
   app.post('/api/discord/token', async (c) => {
-    const clientId = c.env.DISCORD_CLIENT_ID?.trim()
-    const clientSecret = c.env.DISCORD_CLIENT_SECRET?.trim()
+    const clientId = env.DISCORD_CLIENT_ID?.trim()
+    const clientSecret = env.DISCORD_CLIENT_SECRET?.trim()
     if (!clientId || !clientSecret) {
       return c.json({ error: 'Discord login is not configured.' }, 503)
     }
@@ -664,7 +588,7 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
   // answered with LAUNCH_ACTIVITY (type 12), which tells Discord to open the Activity for that
   // user in the channel where they used the command.
   app.post('/api/discord/interactions', async (c) => {
-    const publicKey = c.env.DISCORD_PUBLIC_KEY?.trim()
+    const publicKey = env.DISCORD_PUBLIC_KEY?.trim()
     if (!publicKey) return c.json({ error: 'Discord interactions are not configured.' }, 503)
     const signature = c.req.header('x-signature-ed25519') ?? ''
     const timestamp = c.req.header('x-signature-timestamp') ?? ''
@@ -689,208 +613,21 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     })
   })
 
-  app.post('/api/realtime/ticket', async (c) => {
-    const player = c.get('player')
-    if (!player) return c.json({ error: 'Bearer token required.' }, 401)
-    if (!c.env.REALTIME) return c.json({ error: 'Realtime unavailable.' }, 503)
-
-    const body = (await c.req.json().catch(() => null)) as { room?: string } | null
-    if (!body || typeof body.room !== 'string' || !ROOM_RE.test(body.room)) {
-      return c.json({ error: 'Invalid room name.' }, 400)
-    }
-
-    // Inside a Discord Activity the ticket belongs to the Discord proxy origin, so the
-    // WebSocket reconnects through https://<client id>.discordsays.com like every other call.
-    const origin =
-      discordActivityOrigin(c.req.raw, c.env.DISCORD_CLIENT_ID) ??
-      resolveExpectedOrigin(c.req.raw, c.env)
-    if (!origin) return c.json({ error: 'Untrusted site origin.' }, 403)
-
-    let ticket
-    try {
-      ticket = await createRealtimeTicket(c.env, {
-        room: body.room,
-        userId: player.playerId,
-        origin,
-        publish: true,
-        presence: true,
-      })
-    } catch {
-      return c.json({ error: 'Realtime temporarily unavailable.' }, 503)
-    }
-
-    if (isLoopbackRequest(c.req.raw)) {
-      const socket = new URL(ticket.websocketUrl)
-      const appUrl = new URL(origin)
-      socket.protocol = appUrl.protocol === 'https:' ? 'wss:' : 'ws:'
-      socket.host = appUrl.host
-      ticket.websocketUrl = socket.href
-    }
-    return c.json(ticket)
-  })
-
-  app.get('/api/world/:id', async (c) => {
-    const worldId = c.req.param('id')
-    if (!ROOM_RE.test(worldId)) return c.json({ error: 'Invalid world id.' }, 400)
-    const seed = seedFromRoom(worldId)
-    if (!c.env.DB) {
-      return c.json({ worldId, seed, revision: 0, diffs: [] })
-    }
-    let world = await c.env.DB.prepare(
-      'SELECT id, seed, revision FROM worlds WHERE id = ?',
-    )
-      .bind(worldId)
-      .first<{ id: string; seed: number; revision: number }>()
-    if (!world) {
-      await c.env.DB.prepare(
-        'INSERT OR IGNORE INTO worlds (id, seed, mode, revision, players_online, updated_at) VALUES (?, ?, ?, 0, 1, ?)',
-      )
-        .bind(worldId, seed, 'survival', Date.now())
-        .run()
-      world = { id: worldId, seed, revision: 0 }
-    }
-
-    const chunks = await c.env.DB.prepare(
-      'SELECT plane, chunk_x, chunk_y, patches FROM world_chunks WHERE world_id = ? LIMIT 256',
-    )
-      .bind(worldId)
-      .all<{ plane: number; chunk_x: number; chunk_y: number; patches: string }>()
-
-    const diffs: Array<{ plane: number; tx: number; ty: number; tile: number }> = []
-    for (const row of chunks.results) {
-      const map = JSON.parse(row.patches) as Record<string, number>
-      for (const [localIdxStr, tile] of Object.entries(map)) {
-        const localIdx = Number(localIdxStr)
-        diffs.push({
-          plane: row.plane,
-          tx: row.chunk_x * 16 + (localIdx % 16),
-          ty: row.chunk_y * 16 + Math.floor(localIdx / 16),
-          tile,
-        })
-      }
-    }
-    return c.json({ worldId, seed: world.seed, revision: world.revision, diffs })
-  })
-
-  app.post('/api/world/:id/edit', async (c) => {
-    const player = c.get('player')
-    if (!player) return c.json({ error: 'Bearer token required.' }, 401)
-    const worldId = c.req.param('id')
-    if (!ROOM_RE.test(worldId)) return c.json({ error: 'Invalid world id.' }, 400)
-
-    const body = (await c.req.json().catch(() => null)) as {
-      diffs?: Array<{ plane: number; tx: number; ty: number; tile: number }>
-    } | null
-    if (!body || !Array.isArray(body.diffs) || body.diffs.length === 0 || body.diffs.length > 32) {
-      return c.json({ error: 'Provide 1..32 tile diffs.' }, 400)
-    }
-
-    const cleanDiffs: Array<{ plane: number; tx: number; ty: number; tile: number }> = []
-    for (const d of body.diffs) {
-      if (
-        !Number.isInteger(d.plane) ||
-        d.plane < -5 ||
-        d.plane > 3 ||
-        !Number.isInteger(d.tx) ||
-        d.tx < 0 ||
-        d.tx >= 128 ||
-        !Number.isInteger(d.ty) ||
-        d.ty < 0 ||
-        d.ty >= 128 ||
-        !Number.isInteger(d.tile) ||
-        d.tile < 0 ||
-        d.tile > 60
-      ) {
-        return c.json({ error: 'Tile edit out of bounds.' }, 400)
-      }
-      cleanDiffs.push({ plane: d.plane, tx: d.tx, ty: d.ty, tile: d.tile })
-    }
-
-    let nextRevision = 1
-    if (c.env.DB) {
-      const now = Date.now()
-      await c.env.DB.prepare(
-        'INSERT OR IGNORE INTO worlds (id, seed, mode, revision, players_online, updated_at) VALUES (?, ?, ?, 0, 1, ?)',
-      )
-        .bind(worldId, seedFromRoom(worldId), 'survival', now)
-        .run()
-
-      // Group edits by (plane, chunkX, chunkY) to keep D1 chunk storage ultra-compact
-      const grouped = new Map<
-        string,
-        { plane: number; cx: number; cy: number; entries: Array<[number, number]> }
-      >()
-      for (const d of cleanDiffs) {
-        const cx = Math.floor(d.tx / 16)
-        const cy = Math.floor(d.ty / 16)
-        const key = `${d.plane}:${cx}:${cy}`
-        const localIdx = (d.ty % 16) * 16 + (d.tx % 16)
-        let bucket = grouped.get(key)
-        if (!bucket) {
-          bucket = { plane: d.plane, cx, cy, entries: [] }
-          grouped.set(key, bucket)
-        }
-        bucket.entries.push([localIdx, d.tile])
-      }
-
-      for (const g of grouped.values()) {
-        const existing = await c.env.DB.prepare(
-          'SELECT patches FROM world_chunks WHERE world_id = ? AND plane = ? AND chunk_x = ? AND chunk_y = ?',
-        )
-          .bind(worldId, g.plane, g.cx, g.cy)
-          .first<{ patches: string }>()
-        const patches: Record<string, number> = existing ? JSON.parse(existing.patches) : {}
-        for (const [idx, tile] of g.entries) patches[String(idx)] = tile
-        await c.env.DB.prepare(
-          'INSERT INTO world_chunks (world_id, plane, chunk_x, chunk_y, patches, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(world_id, plane, chunk_x, chunk_y) DO UPDATE SET patches = excluded.patches, updated_at = excluded.updated_at',
-        )
-          .bind(worldId, g.plane, g.cx, g.cy, JSON.stringify(patches), now)
-          .run()
-      }
-
-      await c.env.DB.prepare(
-        'UPDATE worlds SET revision = revision + 1, updated_at = ? WHERE id = ?',
-      )
-        .bind(now, worldId)
-        .run()
-      const updated = await c.env.DB.prepare(
-        'SELECT revision FROM worlds WHERE id = ?',
-      )
-        .bind(worldId)
-        .first<{ revision: number }>()
-      nextRevision = updated?.revision ?? 1
-    }
-
-    if (c.env.REALTIME) {
-      try {
-        await publishRealtime(c.env, {
-          room: worldId,
-          event: 'tile_diff',
-          data: { diffs: cleanDiffs, rev: nextRevision },
-        })
-      } catch {
-        // Non-fatal if hub offline
-      }
-    }
-
-    return c.json({ ok: true, revision: nextRevision, applied: cleanDiffs.length })
-  })
-
   app.get('/api/leaderboard', async (c) => {
     const boardParam = c.req.query('board') ?? 'global'
     if (!isBoardId(boardParam)) return c.json({ error: 'Unknown board.' }, 400)
     const board: BoardId = boardParam
     const limit = Math.max(1, Math.min(50, Number(c.req.query('limit')) || 10))
-    if (!c.env.DB) return c.json({ board, entries: [], self: null })
-    const player = await scoreIdentity(c.env.DB, c.get('player'))
+    const session = c.get('player')
+    const player = session ? await scoreOwner(db, session) : null
 
     // Real players only: one row per player (their best), earliest to reach it first on ties.
-    const rows = await c.env.DB.prepare(
+    const rows = await db.prepare(
       'SELECT player_id, handle, MAX(score) AS score, created_at FROM scores WHERE board = ? GROUP BY player_id ORDER BY score DESC, created_at ASC LIMIT ?',
     )
       .bind(board, limit)
       .all<{ player_id: string; handle: string; score: number; created_at: number }>()
-    const entries = rows.results.map((r, i) => ({
+    const entries = rows.map((r, i) => ({
       rank: i + 1,
       handle: r.handle,
       score: r.score,
@@ -899,13 +636,13 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
 
     let self: { rank: number; score: number } | null = null
     if (player) {
-      const mine = await c.env.DB.prepare(
+      const mine = await db.prepare(
         'SELECT MAX(score) AS score FROM scores WHERE board = ? AND player_id = ?',
       )
         .bind(board, player.playerId)
         .first<{ score: number | null }>()
       if (mine?.score) {
-        const ahead = await c.env.DB.prepare(
+        const ahead = await db.prepare(
           'SELECT COUNT(*) AS n FROM (SELECT player_id FROM scores WHERE board = ? GROUP BY player_id HAVING MAX(score) > ?)',
         )
           .bind(board, mine.score)
@@ -930,31 +667,16 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     if (!allowScoreSubmit(player.playerId)) {
       return c.json({ error: 'Too many score submissions. Try again in a minute.' }, 429)
     }
-    if (!c.env.DB) return c.json({ ok: true, board, best: score, improved: true })
     // A guest merged into an account posts for that account.
-    const owner = (await scoreIdentity(c.env.DB, player)) ?? player
-
-    // One row per player per board holding their best; a lower score only refreshes the handle.
-    const t = now()
-    await c.env.DB.prepare(
-      'INSERT INTO scores (id, player_id, handle, display_name, board, score, meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET handle = excluded.handle, display_name = excluded.display_name, created_at = CASE WHEN excluded.score > scores.score THEN excluded.created_at ELSE scores.created_at END, score = MAX(scores.score, excluded.score)',
-    )
-      .bind(`best:${board}:${owner.playerId}`, owner.playerId, owner.handle, owner.displayName, board, score, '{}', t)
-      .run()
-    const best = await c.env.DB.prepare(
-      'SELECT MAX(score) AS score FROM scores WHERE board = ? AND player_id = ?',
-    )
-      .bind(board, owner.playerId)
-      .first<{ score: number }>()
-    const bestScore = best?.score ?? score
+    const owner = await scoreOwner(db, player)
+    const bestScore = await recordBest(db, owner, board, score, now())
     return c.json({ ok: true, board, best: bestScore, improved: bestScore === score })
   })
 
   app.get('/api/profile', async (c) => {
     const player = c.get('player')
     if (!player) return c.json({ error: 'Bearer token required.' }, 401)
-    if (!c.env.DB) return c.json({ profile: null })
-    const row = await c.env.DB.prepare(
+    const row = await db.prepare(
       'SELECT data FROM player_profiles WHERE player_id = ?',
     )
       .bind(player.playerId)
@@ -980,25 +702,8 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
       return c.json({ error: 'JSON body required.' }, 400)
     }
     if (!incoming || typeof incoming !== 'object') return c.json({ error: 'JSON body required.' }, 400)
-    if (!c.env.DB) return c.json({ ok: true, profile: normalizeProfile(incoming) })
 
-    // Merge with what is stored: a stale tab or device can add progress but never remove it.
-    const row = await c.env.DB.prepare('SELECT data FROM player_profiles WHERE player_id = ?')
-      .bind(player.playerId)
-      .first<{ data: string }>()
-    let stored: unknown = null
-    try {
-      stored = row ? JSON.parse(row.data) : null
-    } catch {
-      stored = null
-    }
-    const merged = mergeProfiles(stored, incoming)
-    merged.updatedAt = now()
-    await c.env.DB.prepare(
-      'INSERT INTO player_profiles (player_id, handle, display_name, data, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(player_id) DO UPDATE SET handle = excluded.handle, display_name = excluded.display_name, data = excluded.data, updated_at = excluded.updated_at',
-    )
-      .bind(player.playerId, player.handle, player.displayName, JSON.stringify(merged), merged.updatedAt)
-      .run()
+    const merged = await mergeStoredProfile(db, player, incoming, now())
     return c.json({ ok: true, profile: merged })
   })
 
@@ -1007,18 +712,7 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     if (!player) return c.json({ error: 'Bearer token required.' }, 401)
     const slot = c.req.param('slot')
     if (!SLOT_RE.test(slot)) return c.json({ error: 'Invalid save slot.' }, 400)
-    if (!c.env.DB) return c.json({ save: null })
-    const row = await c.env.DB.prepare(
-      'SELECT data FROM world_saves WHERE player_id = ? AND slot = ?',
-    )
-      .bind(player.playerId, slot)
-      .first<{ data: string }>()
-    let save: unknown = null
-    try {
-      save = row ? JSON.parse(row.data) : null
-    } catch {
-      save = null
-    }
+    const save = await readWorldSave(db, player.playerId, slot)
     return c.json({ save })
   })
 
@@ -1027,6 +721,8 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     if (!player) return c.json({ error: 'Bearer token required.' }, 401)
     const slot = c.req.param('slot')
     if (!SLOT_RE.test(slot)) return c.json({ error: 'Invalid save slot.' }, 400)
+    // Shared worlds are run and saved by the server; a browser only saves its private ones.
+    if (!isPrivateSlot(slot)) return c.json({ error: 'This world is saved by the server.' }, 403)
     const text = await c.req.text()
     if (text.length > MAX_SAVE_BYTES) return c.json({ error: 'World save too large.' }, 413)
     let save: Record<string, unknown>
@@ -1046,21 +742,8 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     ) {
       return c.json({ error: 'Not a world save for this slot.' }, 400)
     }
-    if (!c.env.DB) return c.json({ ok: true, stored: true })
 
-    // The longer-played copy wins, so an old tab cannot roll a world back.
-    const t = now()
-    const result = await c.env.DB.prepare(
-      'INSERT INTO world_saves (player_id, slot, data, play_sec, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(player_id, slot) DO UPDATE SET data = excluded.data, play_sec = excluded.play_sec, updated_at = excluded.updated_at WHERE excluded.play_sec >= world_saves.play_sec',
-    )
-      .bind(player.playerId, slot, text, Math.floor(playSec), t)
-      .run()
-    const stored = ((result as { meta?: { changes?: number } }).meta?.changes ?? 1) > 0
-    await c.env.DB.prepare(
-      'DELETE FROM world_saves WHERE player_id = ? AND slot NOT IN (SELECT slot FROM world_saves WHERE player_id = ? ORDER BY updated_at DESC LIMIT ?)',
-    )
-      .bind(player.playerId, player.playerId, MAX_SAVES_PER_PLAYER)
-      .run()
+    const stored = await writeWorldSave(db, player.playerId, slot, text, playSec, now())
     return c.json({ ok: true, stored })
   })
 
@@ -1069,12 +752,11 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     if (!player) return c.json({ error: 'Bearer token required.' }, 401)
     const slot = c.req.param('slot')
     if (!SLOT_RE.test(slot)) return c.json({ error: 'Invalid save slot.' }, 400)
-    if (!c.env.DB) return c.json({ ok: true })
-    await c.env.DB.prepare('DELETE FROM world_saves WHERE player_id = ? AND slot = ?')
+    await db.prepare('DELETE FROM world_saves WHERE player_id = ? AND slot = ?')
       .bind(player.playerId, slot)
       .run()
     // Drop the world's summary too, so the profile merge does not bring it back.
-    const row = await c.env.DB.prepare('SELECT data FROM player_profiles WHERE player_id = ?')
+    const row = await db.prepare('SELECT data FROM player_profiles WHERE player_id = ?')
       .bind(player.playerId)
       .first<{ data: string }>()
     if (row) {
@@ -1086,7 +768,7 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
       }
       if (profile && profile.worlds[slot]) {
         delete profile.worlds[slot]
-        await c.env.DB.prepare('UPDATE player_profiles SET data = ?, updated_at = ? WHERE player_id = ?')
+        await db.prepare('UPDATE player_profiles SET data = ?, updated_at = ? WHERE player_id = ?')
           .bind(JSON.stringify(profile), now(), player.playerId)
           .run()
       }
@@ -1106,21 +788,19 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     if (!body || (body.vote !== 'up' && body.vote !== 'down')) {
       return c.json({ error: 'Valid vote required.' }, 400)
     }
-    if (c.env.DB) {
-      await c.env.DB.prepare(
-        'INSERT INTO feedback (id, player_id, context, vote, tags, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    await db.prepare(
+      'INSERT INTO feedback (id, player_id, context, vote, tags, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+      .bind(
+        crypto.randomUUID(),
+        player.playerId,
+        String(body.context ?? 'general').slice(0, 64),
+        body.vote,
+        JSON.stringify(Array.isArray(body.tags) ? body.tags.slice(0, 6) : []),
+        String(body.note ?? '').slice(0, 240),
+        Date.now(),
       )
-        .bind(
-          crypto.randomUUID(),
-          player.playerId,
-          String(body.context ?? 'general').slice(0, 64),
-          body.vote,
-          JSON.stringify(Array.isArray(body.tags) ? body.tags.slice(0, 6) : []),
-          String(body.note ?? '').slice(0, 240),
-          Date.now(),
-        )
-        .run()
-    }
+      .run()
     return c.json({ ok: true })
   })
 
@@ -1133,64 +813,59 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     } | null
     if (!body) return c.json({ error: 'Invalid telemetry payload.' }, 400)
 
-    if (c.env.DB) {
-      const stmts: D1PreparedStatement[] = []
-      const now = Date.now()
-      const sid = String(body.sessionId ?? 'anon').slice(0, 48)
-      const pid = player?.playerId ?? 'anon'
-      for (const ev of (body.events ?? []).slice(0, 40)) {
-        stmts.push(
-          c.env.DB.prepare(
-            'INSERT INTO telemetry_events (id, session_id, player_id, name, data, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-          ).bind(
-            crypto.randomUUID(),
-            sid,
-            pid,
-            String(ev.name ?? 'event').slice(0, 32),
-            JSON.stringify(ev.data ?? {}).slice(0, 1024),
-            ev.at ?? now,
-          ),
-        )
-      }
-      for (const bs of (body.botStats ?? []).slice(0, 12)) {
-        stmts.push(
-          c.env.DB.prepare(
-            'INSERT INTO bot_stats (id, world_id, handle, role, metrics, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-          ).bind(
-            crypto.randomUUID(),
-            'world-main',
-            String(bs.handle ?? 'bot').slice(0, 24),
-            String(bs.role ?? 'bot').slice(0, 24),
-            JSON.stringify(bs).slice(0, 1024),
-            now,
-          ),
-        )
-      }
-      if (stmts.length > 0) await c.env.DB.batch(stmts)
+    const stmts: SqlStatement[] = []
+    const now = Date.now()
+    const sid = String(body.sessionId ?? 'anon').slice(0, 48)
+    const pid = player?.playerId ?? 'anon'
+    for (const ev of (body.events ?? []).slice(0, 40)) {
+      stmts.push(
+        db.prepare(
+          'INSERT INTO telemetry_events (id, session_id, player_id, name, data, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        ).bind(
+          crypto.randomUUID(),
+          sid,
+          pid,
+          String(ev.name ?? 'event').slice(0, 32),
+          JSON.stringify(ev.data ?? {}).slice(0, 1024),
+          ev.at ?? now,
+        ),
+      )
     }
+    for (const bs of (body.botStats ?? []).slice(0, 12)) {
+      stmts.push(
+        db.prepare(
+          'INSERT INTO bot_stats (id, world_id, handle, role, metrics, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        ).bind(
+          crypto.randomUUID(),
+          'world-main',
+          String(bs.handle ?? 'bot').slice(0, 24),
+          String(bs.role ?? 'bot').slice(0, 24),
+          JSON.stringify(bs).slice(0, 1024),
+          now,
+        ),
+      )
+    }
+    if (stmts.length > 0) await db.transaction(stmts)
     return c.json({ ok: true })
   })
 
   app.get('/api/admin/metrics', async (c) => {
-    if (!(await metricsSecretMatches(c.req.header('x-admin-secret'), c.env.ADMIN_METRICS_SECRET))) {
+    if (!(await metricsSecretMatches(c.req.header('x-admin-secret'), env.ADMIN_METRICS_SECRET))) {
       return c.json({ error: 'Unauthorized.' }, 401)
-    }
-    if (!c.env.DB) {
-      return c.json({ plays24h: 0, uniquePlayers24h: 0, feedbackUp: 0, feedbackDown: 0, worlds: 0 })
     }
     const since = Date.now() - 86_400_000
     const [plays, fb, worlds] = await Promise.all([
-      c.env.DB.prepare(
+      db.prepare(
         'SELECT COUNT(*) as events, COUNT(DISTINCT player_id) as uniquePlayers FROM telemetry_events WHERE created_at >= ?',
       )
         .bind(since)
         .first<{ events: number; uniquePlayers: number }>(),
-      c.env.DB.prepare(
+      db.prepare(
         "SELECT SUM(CASE WHEN vote = 'up' THEN 1 ELSE 0 END) as upVotes, SUM(CASE WHEN vote = 'down' THEN 1 ELSE 0 END) as downVotes FROM feedback WHERE created_at >= ?",
       )
         .bind(since)
         .first<{ upVotes: number | null; downVotes: number | null }>(),
-      c.env.DB.prepare('SELECT COUNT(*) as total FROM worlds').first<{ total: number }>(),
+      db.prepare('SELECT COUNT(*) as total FROM worlds').first<{ total: number }>(),
     ])
     return c.json({
       plays24h: plays?.events ?? 0,
@@ -1205,16 +880,8 @@ export function createWorkerApp(options?: CreateWorkerAppOptions) {
     if (c.req.path.startsWith('/api/')) {
       return withFramingHeaders(c.json({ error: 'Not found.' }, 404))
     }
-    return withFramingHeaders(await c.env.ASSETS.fetch(c.req.raw))
+    return withFramingHeaders(await env.serveSite(c.req.raw))
   })
 
   return app
-}
-
-const app = createWorkerApp()
-
-export default {
-  fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext) {
-    return app.fetch(request, env, ctx)
-  },
 }

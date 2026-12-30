@@ -1,9 +1,7 @@
 /**
  * Freebuff Community Game Token Verifier & Session Guard (zero-dependency WebCrypto).
  *
- * Copy this file verbatim into any standalone game template (`src/worker/verify-game-token.ts`).
- * Runs identically in Cloudflare Workers, Wrangler dev, and Bun tests with zero external
- * packages and zero hardcoded secrets.
+ * Uses WebCrypto and has no hardcoded secrets.
  *
  * Security guarantees:
  * 1. Cryptographically verifies RS256 `fb-game+jwt` tokens against
@@ -13,10 +11,12 @@
  *    A token minted for one Freebuff game is always rejected by every other site.
  * 3. Never falls back to unverified base64 JWT decoding and never uses a hardcoded HMAC secret.
  * 4. Exchanges verified tokens (or standalone guest visits) for 256-bit CSPRNG opaque Bearer
- *    tokens stored by SHA-256 hash in D1 (`fb_game_sessions`) and bound to `expectedOrigin`.
+ *    tokens stored by SHA-256 hash in SQLite (`fb_game_sessions`) and bound to `expectedOrigin`.
  * 5. Namespaces authenticated Freebuff players (`fb:<sub>`) separately from standalone guests
  *    (`guest:<uuid>`) so guests can never collide with or overwrite an authenticated player's data.
  */
+
+import type { GameDatabase } from '../database'
 
 export const FREEBUFF_GAME_TOKEN_ISSUER = 'https://freebuff.com/community-games' as const
 export const FREEBUFF_GAME_TOKEN_TYP = 'fb-game+jwt' as const
@@ -24,7 +24,6 @@ export const FREEBUFF_JWKS_URL = 'https://freebuff.com/oidc/jwks' as const
 export const FREEBUFF_FRAME_ANCESTORS_CSP =
   "frame-ancestors 'self' https://freebuff.com https://*.freebuff.com http://localhost:* http://127.0.0.1:*"
 
-const OFFICIAL_FREEBUFF_HOST_PATTERN = /^[a-z0-9-]+\.freebuff\.(site|page|app)$/i
 const BASE64URL_SEGMENT = /^[A-Za-z0-9_-]+$/
 const SUB_PATTERN = /^[A-Za-z0-9_-]{8,128}$/
 const UUID_PATTERN =
@@ -63,7 +62,7 @@ export interface VerifiedFreebuffGamePlayer {
 }
 
 export interface VerifyFreebuffGameTokenOptions {
-  /** Exact origin of THIS site (e.g. `https://knightfall.freebuff.site`). `aud` must match strictly. */
+  /** Exact origin of THIS site (e.g. `https://webprojecthosting.com`). `aud` must match strictly. */
   expectedOrigin: string
   /** Public JWKS endpoint (defaults to `https://freebuff.com/oidc/jwks`). */
   jwksUrl?: string
@@ -91,17 +90,6 @@ export interface GameSessionUser {
   origin: string
   avatarUrl?: string | null
   league?: 'bronze' | 'silver' | 'gold' | null
-}
-
-/** Minimal D1 interface compatible with `@cloudflare/workers-types` D1Database. */
-export interface MinimalD1PreparedStatement {
-  bind(...values: unknown[]): MinimalD1PreparedStatement
-  first<T = Record<string, unknown>>(): Promise<T | null>
-  run(): Promise<unknown>
-}
-
-export interface MinimalD1Database {
-  prepare(query: string): MinimalD1PreparedStatement
 }
 
 interface CachedJwks {
@@ -164,25 +152,11 @@ export function isLoopbackRequest(request: Request): boolean {
   }
 }
 
-export function isOfficialFreebuffSiteOrigin(origin: string): boolean {
-  try {
-    const parsed = new URL(origin)
-    if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password) {
-      return false
-    }
-    return OFFICIAL_FREEBUFF_HOST_PATTERN.test(parsed.hostname)
-  } catch {
-    return false
-  }
-}
-
 /**
  * Resolves the single authoritative origin for THIS game site.
  *
- * - Production: prefers `env.APP_ORIGIN` (injected automatically by Freebuff Sites on deploy
- *   and subdomain claim). When `APP_ORIGIN` is absent, accepts the request's origin ONLY if it
- *   is an official `https://<slug>.freebuff.{site,page,app}` host.
- * - Local dev: accepts loopback HTTP origins (`localhost`, `127.0.0.1`, `[::1]`).
+ * - Production: uses `env.APP_ORIGIN`, which must be HTTPS.
+ * - Local dev: without `APP_ORIGIN`, accepts loopback HTTP origins (`localhost`, `127.0.0.1`, `[::1]`).
  * - Any other host fails closed (`null`).
  */
 export function resolveExpectedOrigin(
@@ -212,9 +186,6 @@ export function resolveExpectedOrigin(
   }
 
   if (reqUrl.protocol === 'http:' && isLoopbackHostname(reqUrl.hostname)) {
-    return reqUrl.origin
-  }
-  if (isOfficialFreebuffSiteOrigin(reqUrl.origin)) {
     return reqUrl.origin
   }
   return null
@@ -480,8 +451,7 @@ interface StoredSessionRow {
 }
 
 /**
- * Per-site opaque session store backed by D1 (`fb_game_sessions`) with a per-isolate
- * in-memory fallback for unit tests that run without D1. Zero hardcoded secrets.
+ * Per-site opaque session store kept in SQLite (`fb_game_sessions`).
  */
 export function createGameSessionStore(config?: {
   ttlMs?: number
@@ -493,74 +463,36 @@ export function createGameSessionStore(config?: {
 }) {
   const ttlMs = config?.ttlMs ?? DEFAULT_SESSION_TTL_MS
   const guestPrefix = config?.guestPrefix ?? 'player'
-  const readyDbs = new WeakMap<MinimalD1Database, Promise<void>>()
-  const memorySessions = new Map<string, StoredSessionRow>()
 
-  async function ensureSessionsTable(db: MinimalD1Database): Promise<void> {
-    let pending = readyDbs.get(db)
-    if (!pending) {
-      pending = db
-        .prepare(
-          'CREATE TABLE IF NOT EXISTS fb_game_sessions (token_hash TEXT PRIMARY KEY, player_id TEXT NOT NULL, handle TEXT NOT NULL, display_name TEXT NOT NULL, authenticated INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL, expires_at INTEGER NOT NULL)',
-        )
-        .run()
-        .then(() => undefined)
-        .catch((err) => {
-          readyDbs.delete(db)
-          throw err
-        })
-      readyDbs.set(db, pending)
-    }
-    await pending
-  }
-
-  async function saveSession(
-    row: StoredSessionRow,
-    db?: MinimalD1Database | null,
-  ): Promise<void> {
-    if (db) {
-      await ensureSessionsTable(db)
-      await db
-        .prepare(
-          'INSERT OR REPLACE INTO fb_game_sessions (token_hash, player_id, handle, display_name, authenticated, origin, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        )
-        .bind(
-          row.token_hash,
-          row.player_id,
-          row.handle,
-          row.display_name,
-          row.authenticated,
-          row.origin,
-          row.expires_at,
-        )
-        .run()
-      return
-    }
-    if (memorySessions.size > 4096) memorySessions.clear()
-    memorySessions.set(row.token_hash, row)
+  async function saveSession(row: StoredSessionRow, db: GameDatabase): Promise<void> {
+    await db
+      .prepare(
+        'INSERT OR REPLACE INTO fb_game_sessions (token_hash, player_id, handle, display_name, authenticated, origin, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        row.token_hash,
+        row.player_id,
+        row.handle,
+        row.display_name,
+        row.authenticated,
+        row.origin,
+        row.expires_at,
+      )
+      .run()
   }
 
   async function lookupSession(
     tokenHash: string,
     expectedOrigin: string,
     nowMs: number,
-    db?: MinimalD1Database | null,
+    db: GameDatabase,
   ): Promise<GameSessionUser | null> {
-    let row: StoredSessionRow | null = null
-    if (db) {
-      await ensureSessionsTable(db)
-      row = await db
-        .prepare(
-          'SELECT token_hash, player_id, handle, display_name, authenticated, origin, expires_at FROM fb_game_sessions WHERE token_hash = ? AND origin = ? AND expires_at > ?',
-        )
-        .bind(tokenHash, expectedOrigin, nowMs)
-        .first<StoredSessionRow>()
-    } else {
-      const mem = memorySessions.get(tokenHash)
-      if (mem && mem.origin === expectedOrigin && mem.expires_at > nowMs) {
-        row = mem
-      }
-    }
+    const row = await db
+      .prepare(
+        'SELECT token_hash, player_id, handle, display_name, authenticated, origin, expires_at FROM fb_game_sessions WHERE token_hash = ? AND origin = ? AND expires_at > ?',
+      )
+      .bind(tokenHash, expectedOrigin, nowMs)
+      .first<StoredSessionRow>()
     if (!row) return null
     return {
       playerId: row.player_id,
@@ -588,7 +520,7 @@ export function createGameSessionStore(config?: {
     async authenticateRequest(
       request: Request,
       expectedOrigin: string | null,
-      db?: MinimalD1Database | null,
+      db: GameDatabase,
       override?: Partial<VerifyFreebuffGameTokenOptions>,
     ): Promise<GameSessionUser | null> {
       if (!expectedOrigin) return null
@@ -635,7 +567,7 @@ export function createGameSessionStore(config?: {
         renew?: Omit<GameSessionUser, 'origin'> | null
       },
       expectedOrigin: string | null,
-      db?: MinimalD1Database | null,
+      db: GameDatabase,
       override?: Partial<VerifyFreebuffGameTokenOptions>,
     ): Promise<IssueSessionResult> {
       if (!expectedOrigin) {

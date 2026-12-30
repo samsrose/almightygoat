@@ -44,8 +44,8 @@ export function TitleOverlay(props: {
   autoFullscreen: boolean
   theme: 'dark' | 'light'
   onToggleTheme: () => void
-  onPlayPublic: (mode: Exclude<GameMode, 'tutorial'>, includeBots: boolean) => void
-  onPlayPrivate: (code: string, mode: Exclude<GameMode, 'tutorial'>, includeBots: boolean) => void
+  onPlayPublic: (mode: Exclude<GameMode, 'tutorial'>) => void
+  onPlayPrivate: (code: string, mode: Exclude<GameMode, 'tutorial'>) => void
   onChangeName: (name: string) => void
   onRequestFullscreen: () => void
 }) {
@@ -55,7 +55,6 @@ export function TitleOverlay(props: {
   const [joinCode, setJoinCode] = useState(
     props.initialRoom?.startsWith('room-') ? props.initialRoom.slice(5) : '',
   )
-  const [includeBots] = useState(false)
   // The voice channel's room code can arrive after first paint, when Discord sign-in finishes.
   const joinTouched = useRef(props.initialRoom !== undefined)
   useEffect(() => {
@@ -70,16 +69,25 @@ export function TitleOverlay(props: {
     if (!nameFocused.current || nameLocked) setEditingName(props.playerName)
   }, [props.playerName, nameLocked])
 
+  /** Keeps a typed name even when the field never lost focus before a world was picked. */
+  const commitName = () => {
+    const name = editingName.trim()
+    if (nameLocked || !name || name === props.playerName) return
+    props.onChangeName(editingName)
+  }
+
   const handlePlayPublic = () => {
+    commitName()
     if (props.autoFullscreen) props.onRequestFullscreen()
-    props.onPlayPublic(soloMode, includeBots)
+    props.onPlayPublic(soloMode)
   }
 
   const handleJoinPrivate = () => {
+    commitName()
     const clean = joinCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)
     const code = clean.length >= 4 ? clean : randomRoomCode()
     if (props.autoFullscreen) props.onRequestFullscreen()
-    props.onPlayPrivate(code, soloMode, includeBots)
+    props.onPlayPrivate(code, soloMode)
   }
 
   const hasCode = joinCode.trim().length >= 4
@@ -161,10 +169,6 @@ export function TitleOverlay(props: {
               <span>{hasCode ? `Join ${joinCode.trim()}` : 'Create Private Room'}</span>
             </FbButton>
           </div>
-          {/* <div className="mb-name-row">
-            <span>Companion bots</span>
-            <FbSwitch checked={includeBots} onChange={setIncludeBots} ariaLabel="Include companion bots" />
-          </div> */}
 
           <div className="fb-divider" />
           <div className="mb-name-row">

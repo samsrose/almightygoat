@@ -2,35 +2,37 @@
   "name": "minicraft-skyward",
   "private": true,
   "version": "1.0.0",
-  "description": "Adventures of the Almighty: retro 16x16 survival crafting with vertical multi-plane building, 9 planes, 4 multi-phase bosses, saved worlds, real leaderboards, and D1 + Realtime multiplayer.",
+  "description": "Adventures of the Almighty: retro 16x16 survival crafting with vertical multi-plane building, 9 planes, 4 multi-phase bosses, saved worlds, real leaderboards, and shared worlds run by a Colyseus server.",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 5189",
+    "dev": "bun scripts/dev.ts",
     "start": "bun run src/server/index.ts",
     "discord:entry-point": "node --env-file-if-exists=.env --experimental-strip-types src/server/discord-entry-point.ts -- --register",
-    "build": "vite build && node scripts/postbuild.mjs",
+    "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
     "bench": "bun scripts/bench.ts",
     "deploy": "ssh vultr-docker almighty-deploy"
   },
   "dependencies": {
+    "@colyseus/bun-websockets": "^0.18.5",
+    "@colyseus/core": "^0.18.31",
+    "@colyseus/schema": "^5.0.53",
+    "@colyseus/sdk": "^0.18.11",
     "@discord/embedded-app-sdk": "^2.5.0",
     "discord.js": "^14.29.0",
     "hono": "^4.13.0",
     "lucide-react": "^1.60.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.64.0",
-    "@cloudflare/workers-types": "^5.20261019.0",
     "@types/bun": "^1.3.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^6.1.0",
     "typescript": "^5.9.0",
-    "vite": "^8.3.0",
-    "wrangler": "^4.151.0"
+    "vite": "^8.3.0"
   }
 }

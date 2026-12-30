@@ -9,7 +9,7 @@ function envValue(name: string): string | null {
 
 export const GAME_ID = envValue('VITE_GAME_ID') ?? 'minicraft-skyward'
 export const GAME_VERSION = envValue('VITE_GAME_VERSION') ?? '1.0.0'
-export const SITE_URL = envValue('VITE_SITE_URL') ?? 'https://minicraft-skyward.freebuff.site/'
+export const SITE_URL = envValue('VITE_SITE_URL') ?? 'https://webprojecthosting.com/'
 
 export function discordClientId(): string | null {
   return envValue('VITE_DISCORD_CLIENT_ID')

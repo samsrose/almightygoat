@@ -4,18 +4,18 @@ import { BOARDS } from '../src/game/leaderboards'
 import { emptyProfile, mergeProfiles } from '../src/game/profile'
 import { restoreWorld, snapshotWorld, slotFor } from '../src/game/save'
 import { TileId } from '../src/game/types'
-import { createWorkerApp, type WorkerEnv } from '../src/worker/index'
-import { createSqliteD1 } from './support/sqlite-d1'
+import type { ServerEnv } from '../src/server/api/index'
+import { createTestApi, createTestDatabase, serveTestSite } from './support/server'
 
 const ORIGIN = 'http://127.0.0.1:5189'
 
 function setup(startMs = 1_800_000_000_000) {
   let clock = startMs
-  const app = createWorkerApp({ nowMs: () => clock })
-  const env: WorkerEnv = {
+  const app = createTestApi({ nowMs: () => clock })
+  const env: ServerEnv = {
     APP_ORIGIN: ORIGIN,
-    DB: createSqliteD1().db,
-    ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
+    db: createTestDatabase(),
+    serveSite: serveTestSite,
   }
   const call = async (
     method: string,
@@ -229,7 +229,7 @@ describe('world save snapshots', () => {
     eng.bosses.find((bb) => bb.kind === 'air_wizard')!.defeated = true
     eng.day = 6
     eng.telemetry.deepestPlaneReached = -2
-    eng.playSecBase = 50
+    eng.playSec = 50
 
     const save = JSON.parse(JSON.stringify(snapshotWorld(eng, slot)))
     const back = make()

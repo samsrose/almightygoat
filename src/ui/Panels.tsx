@@ -2,11 +2,9 @@ import { TRADER_OFFERS } from '../game/bots'
 import type { GameEngine } from '../game/engine'
 import { getItemDef } from '../game/items'
 import {
-  addItemToInventory,
   canCraft,
   countItem,
   getRecipesForStation,
-  removeItemFromInventory,
 } from '../game/recipes'
 import type { GameRenderer } from '../game/renderer'
 import { formatPlaneLabel, type FurnitureEntity, type StationType } from '../game/types'
@@ -42,6 +40,7 @@ export function GamePanels(props: {
   onCraft: (recipeId: string) => void
   onTrade: (offerId: string) => void
   onEquipOrUse: (invIndex: number) => void
+  onMoveChestItem: (itemId: string, direction: 'take' | 'put') => void
   onClose: () => void
 }) {
   const { engine, renderer, panel } = props
@@ -330,11 +329,7 @@ export function GamePanels(props: {
                       className="fb-row interactive"
                       style={{ justifyContent: 'space-between' }}
                       onClick={() => {
-                        const items = props.activeChest!.chestItems!
-                        const take = Math.min(it.count, 5)
-                        removeItemFromInventory(items, it.id, take)
-                        addItemToInventory(engine.player.inventory, it.id, take)
-                        props.onEquipOrUse(-1)
+                        props.onMoveChestItem(it.id, 'take')
                       }}
                     >
                       <span style={{ fontSize: 'var(--font-size-ui)', fontWeight: 500 }}>
@@ -363,12 +358,7 @@ export function GamePanels(props: {
                     className="fb-row interactive"
                     style={{ justifyContent: 'space-between' }}
                     onClick={() => {
-                      if (!props.activeChest!.chestItems) props.activeChest!.chestItems = []
-                      const put = Math.min(it.count, 5)
-                      if (removeItemFromInventory(engine.player.inventory, it.id, put)) {
-                        addItemToInventory(props.activeChest!.chestItems, it.id, put)
-                        props.onEquipOrUse(-1)
-                      }
+                      props.onMoveChestItem(it.id, 'put')
                     }}
                   >
                     <span style={{ fontSize: 'var(--font-size-ui)', fontWeight: 500 }}>
