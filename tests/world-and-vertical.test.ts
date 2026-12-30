@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { GameEngine, type InputState } from '../src/game/engine'
 import { addItemToInventory } from '../src/game/recipes'
+import { restoreWorld, snapshotWorld } from '../src/game/save'
 import { PLANES, TileId } from '../src/game/types'
 
 const IDLE: InputState = {
@@ -85,6 +86,9 @@ describe('9-Plane World Generation, Lighting & Vertical Building', () => {
     expect(eng.placeTileItem(eng.player, 'ladder_item', tx + 2, ty)).toBe(true)
     expect(eng.world.getTile(1, tx + 2, ty)).toBe(TileId.LADDER_UP)
     expect(eng.world.getTile(2, tx + 2, ty)).toBe(TileId.LADDER_DOWN)
+    expect(eng.tryPlaneTransitionAt(eng.player, tx + 2, ty)).toBe(false)
+    expect(eng.player.plane).toBe(1)
+    eng.player.level = 5
     expect(eng.tryPlaneTransitionAt(eng.player, tx + 2, ty)).toBe(true)
     expect(eng.player.plane).toBe(2)
 
@@ -154,5 +158,73 @@ describe('9-Plane World Generation, Lighting & Vertical Building', () => {
     expect(eng.player.stamina).toBeLessThan(before)
     for (let i = 0; i < 40; i++) eng.step(0.05, IDLE)
     expect(eng.player.stamina).toBeCloseTo(before, 1)
+  })
+
+  test('unstuck teleports the player two tiles to the right', () => {
+    const eng = new GameEngine({ seed: 12, includeBots: false })
+    eng.player.x = 200
+    eng.player.y = 180
+    expect(eng.unstuck(eng.player)).toBe(true)
+    expect(eng.player.x).toBe(232)
+    expect(eng.player.y).toBe(180)
+
+    expect(eng.player.unstuckCooldown).toBe(600)
+    expect(eng.unstuck(eng.player)).toBe(false)
+    expect(eng.player.x).toBe(232)
+
+    eng.player.unstuckCooldown = 0
+    eng.player.x = 128 * 16 - 20
+    eng.unstuck(eng.player)
+    expect(eng.player.x).toBe(128 * 16 - 12)
+
+    eng.player.alive = false
+    eng.player.unstuckCooldown = 0
+    eng.player.x = 200
+    expect(eng.unstuck(eng.player)).toBe(false)
+    expect(eng.player.x).toBe(200)
+  })
+
+  test('unstuck cooldown counts down and saves with the world', () => {
+    const eng = new GameEngine({
+      seed: 12,
+      includeBots: false,
+      mode: 'survival',
+      worldId: 'solo-survival',
+    })
+    eng.player.x = 200
+    expect(eng.unstuck(eng.player)).toBe(true)
+    for (let i = 0; i < 20; i++) eng.step(0.05, IDLE)
+    expect(eng.player.unstuckCooldown).toBeGreaterThan(598)
+    expect(eng.player.unstuckCooldown).toBeLessThan(600)
+
+    const save = JSON.parse(JSON.stringify(snapshotWorld(eng, 'survival.solo')))
+    const back = new GameEngine({
+      seed: 12,
+      includeBots: false,
+      mode: 'survival',
+      worldId: 'solo-survival',
+    })
+    expect(restoreWorld(back, save)).toBe(true)
+    expect(back.player.unstuckCooldown).toBeGreaterThan(598)
+  })
+
+  test('full hunger regenerates 0.5 hp every second', () => {
+    const eng = new GameEngine({ seed: 12, includeBots: false, mode: 'survival' })
+    eng.mobs.length = 0
+    eng.player.hp = 10
+    eng.player.hunger = eng.player.maxHunger
+    for (let i = 0; i < 20; i++) eng.step(0.05, IDLE)
+    expect(eng.player.hp).toBeCloseTo(10.5, 5)
+    for (let i = 0; i < 20; i++) eng.step(0.05, IDLE)
+    expect(eng.player.hp).toBeCloseTo(11, 5)
+  })
+
+  test('health does not regenerate when a hunger icon is empty', () => {
+    const eng = new GameEngine({ seed: 12, includeBots: false, mode: 'survival' })
+    eng.mobs.length = 0
+    eng.player.hp = 10
+    eng.player.hunger = 9
+    for (let i = 0; i < 40; i++) eng.step(0.05, IDLE)
+    expect(eng.player.hp).toBe(10)
   })
 })

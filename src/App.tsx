@@ -532,6 +532,10 @@ export function App() {
             session.sendChat(text)
             refreshHud()
           }}
+          onUnstuck={() => {
+            session.unstuck()
+            refreshHud()
+          }}
           onTouchInput={controls.touch}
         />
       )}

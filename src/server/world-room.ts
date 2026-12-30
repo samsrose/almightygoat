@@ -121,6 +121,9 @@ export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
           telemetry.openedCraft = true
         })
       }),
+      unstuck: validate(clientMessages.unstuck, (client: GameClient) => {
+        this.withSeat(client, ({ actor }) => this.engine.unstuck(actor))
+      }),
       chat: validate(clientMessages.chat, (client: GameClient, { text }) => this.chat(client, text)),
     }
 

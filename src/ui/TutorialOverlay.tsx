@@ -629,7 +629,7 @@ export function HelpModal(props: {
               </span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-              <span className="mc-key-outline">I</span>
+              <span className="mc-key-outline">B</span>
               <span className="mc-outline-text" style={{ fontSize: 11, fontWeight: 700, color: '#ffffff' }}>
                 Inventory
               </span>
@@ -664,6 +664,18 @@ export function HelpModal(props: {
           </div>
           <div>
             <strong style={{ color: '#ffe156' }}>Vertical Building:</strong> Place a Sky Ladder to build a Roof +1 deck above ground, then Right-click or press E to climb.
+          </div>
+          <div>
+            <strong style={{ color: '#ffe156' }}>Experience:</strong> Hostile kills grant XP that grows with your level. Level 1 kills give 5 XP, level 2 gives 7, level 3 gives 10, and later levels keep rising.
+          </div>
+          <div>
+            <strong style={{ color: '#ffe156' }}>Level Gates:</strong> Cave -1 needs level 1, Cave -2 needs level 2, and each deeper cave needs that cave's number. The sky needs level 5. Abyss -5 needs level 9.
+          </div>
+          <div>
+            <strong style={{ color: '#ffe156' }}>Unstuck:</strong> The Unstuck button beside Help moves you two squares to the right. You can use it once every 10 minutes.
+          </div>
+          <div>
+            <strong style={{ color: '#ffe156' }}>Hunger:</strong> When all five hunger icons are full, you recover 0.5 HP every second.
           </div>
         </div>
 

@@ -62,6 +62,8 @@ function mirrorMob(id: string, view: MobView, known: MobEntity | undefined, read
   mob.y = read(view, 'y')
   mob.dir = view.dir
   mob.hp = view.hp
+  mob.maxHp = view.maxHp
+  mob.level = view.level
   mob.hurtTimer = view.hurt ? HURT_FLASH_SEC : 0
   mob.animFrame = view.animFrame
   return mob
@@ -196,6 +198,8 @@ function describePeer(id: string, view: PlayerView, read: ReadSmooth): RemotePee
     hp: view.hp,
     maxHp: view.maxHp,
     score: view.score,
+    level: view.level || 1,
+    xp: view.xp || 0,
     armor: view.armor || null,
     tunicColor: view.tunicColor,
     hairColor: view.hairColor,
@@ -223,6 +227,8 @@ export function mirrorSelf(engine: GameEngine, view: PlayerView): void {
   player.hp = view.hp
   player.maxHp = view.maxHp
   player.score = view.score
+  player.level = view.level || 1
+  player.xp = view.xp || 0
   player.armor = view.armor || null
   player.alive = view.alive
   player.hurtTimer = view.hurt ? HURT_FLASH_SEC : 0
@@ -270,5 +276,6 @@ export function applyPrivateState(engine: GameEngine, self: PrivateState, hotbar
   }
   engine.day = self.day
   engine.self.scoreRushRemainingSec = self.scoreRushRemainingSec
+  player.unstuckCooldown = self.unstuckCooldown || 0
   Object.assign(engine.telemetry, self.telemetry)
 }

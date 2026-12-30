@@ -395,7 +395,7 @@ export function generateWorld(seedInput: string | number = 4205): GeneratedWorld
   setTileRaw(dung, stairs45.tx, stairs45.ty, TileId.STAIRS_DOWN)
   const obsidianKnightSpawn = { tx: cx, ty: cy }
 
-  // 7. PLANE -5: ABYSSAL CORE (Mythril, Starsteel & Dire Great Wolf!)
+  // 7. PLANE -5: ABYSSAL CORE (Mythril, Goatsteel & Dire Great Wolf!)
   const abyss = planes[-5]
   fillRect(abyss, 0, 0, WORLD_SIZE, WORLD_SIZE, TileId.HARD_ROCK)
   for (let y = cy - 18; y <= cy + 18; y++) {

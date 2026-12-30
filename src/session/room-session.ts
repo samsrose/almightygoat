@@ -412,6 +412,10 @@ export class RoomSession implements GameSession {
     this.request('openedCraft', {})
   }
 
+  unstuck(): void {
+    this.request('unstuck', {})
+  }
+
   sendChat(text: string): void {
     const line = text.trim().slice(0, 140)
     if (line) this.request('chat', { text: line })

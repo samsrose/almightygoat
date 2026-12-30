@@ -29,8 +29,10 @@ import {
 } from 'lucide-react'
 import type { GameEngine } from '../game/engine'
 import { getItemDef } from '../game/items'
+import { BOSS_LEVEL, MAX_PLAYER_LEVEL, xpProgress01, xpToNext } from '../game/levels'
 import type { GameRenderer } from '../game/renderer'
 import { formatPlaneLabel, PLANE_META } from '../game/types'
+import { ItemTooltip, itemHoverHandlers, type ItemHover } from './ItemTooltip'
 import { FbButton } from './primitives'
 
 export type ActivePanel =
@@ -66,6 +68,29 @@ function getEquippedActionHint(
   return 'Press C to craft with this'
 }
 
+function formatUnstuckWait(remaining: number): string {
+  const left = Math.max(0, Math.ceil(remaining))
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+}
+
+function UnstuckButton(props: { remaining: number; onUnstuck: () => void }) {
+  const waiting = props.remaining > 0
+  const wait = formatUnstuckWait(props.remaining)
+  const label = waiting ? `Unstuck ${wait}` : 'Unstuck'
+  return (
+    <FbButton
+      variant="secondary"
+      size="sm"
+      disabled={waiting}
+      onClick={props.onUnstuck}
+      title={waiting ? `Ready in ${wait}` : 'Move two squares right'}
+      ariaLabel={label}
+    >
+      {label}
+    </FbButton>
+  )
+}
+
 export function Hud(props: {
   engine: GameEngine
   renderer: GameRenderer
@@ -87,6 +112,7 @@ export function Hud(props: {
   onToggleTheme: () => void
   onFullscreen: () => void
   onSendChat: (text: string) => void
+  onUnstuck: () => void
   onTouchInput: (
     key: 'up' | 'down' | 'left' | 'right' | 'action' | 'interact',
     pressed: boolean,
@@ -97,6 +123,7 @@ export function Hud(props: {
   const minimapRef = useRef<HTMLCanvasElement | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
   const [chatText, setChatText] = useState('')
+  const [itemHover, setItemHover] = useState<ItemHover | null>(null)
 
   useEffect(() => {
     if (minimapRef.current) {
@@ -218,6 +245,39 @@ export function Hud(props: {
           )}
         </div>
 
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            minWidth: 168,
+            pointerEvents: 'none',
+          }}
+          aria-label={
+            player.level >= MAX_PLAYER_LEVEL
+              ? `Level ${player.level}`
+              : `Level ${player.level}, ${player.xp} of ${xpToNext(player.level)} experience`
+          }
+        >
+          <span
+            className="mc-outline-text"
+            style={{
+              color: '#ffe156',
+              fontSize: 12,
+              fontWeight: 700,
+              flexShrink: 0,
+            }}
+          >
+            Lv {player.level}
+          </span>
+          <div className="mc-xp-track" style={{ flex: 1 }}>
+            <div
+              className="mc-xp-fill"
+              style={{ width: `${(xpProgress01(player.level, player.xp) * 100).toFixed(1)}%` }}
+            />
+          </div>
+        </div>
+
         {/* Active quest (solo and multiplayer; the tutorial has its own guide) */}
         {activeQuest && engine.mode !== 'tutorial' && (
           <FbButton
@@ -272,6 +332,7 @@ export function Hud(props: {
           >
             <Crown size={14} style={{ color: '#ff69b4' }} />
             <span>{nearbyBoss.name}</span>
+            <span style={{ color: '#ffe156', fontSize: 11 }}>Lv {BOSS_LEVEL}</span>
             <span style={{ color: '#ffd166', fontSize: 11 }}>Phase {nearbyBoss.phase}</span>
           </div>
           <div
@@ -303,7 +364,7 @@ export function Hud(props: {
             className="fb-dock-tool"
             data-active={props.activePanel === 'bag' ? 'true' : undefined}
             onClick={() => props.onOpenPanel('bag')}
-            title="Inventory (I)"
+            title="Inventory (B)"
           >
             <Backpack size={15} />
             <span className="mb-dock-label">Bag</span>
@@ -478,20 +539,21 @@ export function Hud(props: {
         </div>
       </div>
 
-      {/* BOTTOM-LEFT: chat log (multiplayer only) */}
-      {!props.isTouch && props.isMultiplayer && (
-        <div
-          className="mb-chat"
-          style={{
-            position: 'absolute',
-            left: 12,
-            width: 268,
-            pointerEvents: 'auto',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 5,
-          }}
-        >
+      {/* BOTTOM-LEFT: chat log in multiplayer, and Unstuck beside Help */}
+      <div
+        className="mb-chat"
+        style={{
+          position: 'absolute',
+          left: 12,
+          width: 268,
+          pointerEvents: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+        }}
+      >
+        {!props.isTouch && props.isMultiplayer && (
+          <>
           <div
             style={{
               background: 'rgba(26, 11, 46, 0.72)',
@@ -544,7 +606,7 @@ export function Hud(props: {
               </FbButton>
             </form>
           ) : (
-            <div style={{ display: 'flex', gap: 4 }}>
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
               <FbButton variant="secondary" size="sm" onClick={() => setChatOpen(true)}>
                 <MessageSquare size={12} />
                 <span>Chat</span>
@@ -559,10 +621,22 @@ export function Hud(props: {
                   {emote}
                 </FbButton>
               ))}
+              <UnstuckButton remaining={player.unstuckCooldown} onUnstuck={props.onUnstuck} />
             </div>
           )}
-        </div>
-      )}
+          </>
+        )}
+        {(props.isTouch || !props.isMultiplayer) && (
+          <div style={{ display: 'flex', gap: 4 }}>
+            <UnstuckButton remaining={player.unstuckCooldown} onUnstuck={props.onUnstuck} />
+          </div>
+        )}
+        {!props.isTouch && props.isMultiplayer && chatOpen && (
+          <div style={{ display: 'flex', gap: 4 }}>
+            <UnstuckButton remaining={player.unstuckCooldown} onUnstuck={props.onUnstuck} />
+          </div>
+        )}
+      </div>
 
       {/* BOTTOM-CENTER: hearts, food, energy and the 9-slot hotbar */}
       <div className="mb-vitals">
@@ -659,14 +733,14 @@ export function Hud(props: {
         >
           <div
             style={{ display: 'flex', gap: 1, alignItems: 'center' }}
-            aria-label={`Health ${player.hp} of ${player.maxHp}`}
+            aria-label={`Health ${Number.isInteger(player.hp) ? player.hp : player.hp.toFixed(1)} of ${player.maxHp}`}
           >
             {Array.from({ length: heartSlots }, (_, i) => {
               const val = player.hp - i * 2
               const src =
                 val >= 2
                   ? hudIcons?.heartFull
-                  : val === 1
+                  : val > 0
                     ? hudIcons?.heartHalf
                     : hudIcons?.heartEmpty
               return src ? (
@@ -773,9 +847,9 @@ export function Hud(props: {
                 type="button"
                 className={`mc-hotbar-slot ${active ? 'active' : ''}`}
                 onClick={() => props.onSelectHotbar(i)}
-                title={item ? getItemDef(item.id).name : `Slot ${i + 1}`}
                 aria-label={item ? getItemDef(item.id).name : `Slot ${i + 1}`}
                 aria-pressed={active}
+                {...itemHoverHandlers(item, setItemHover)}
               >
                 <span
                   className="fb-mono"
@@ -948,6 +1022,7 @@ export function Hud(props: {
           </div>
         </>
       )}
+      <ItemTooltip hover={itemHover} />
     </div>
   )
 }

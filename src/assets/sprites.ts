@@ -1188,17 +1188,6 @@ function createMobSprite(kind: MobKind, frame: number): SpriteCanvas | null {
       px(ctx, 5, 12, 2, 3, P.outline)
       px(ctx, 9, 12, 2, 3, P.outline)
       break
-    case 'creeper':
-      px(ctx, 4, 1 + bob, 8, 7, P.outline)
-      px(ctx, 5, 2 + bob, 6, 5, '#4ac94a')
-      px(ctx, 6, 3 + bob, 1, 2, P.outline)
-      px(ctx, 9, 3 + bob, 1, 2, P.outline)
-      px(ctx, 7, 5 + bob, 2, 2, P.outline)
-      px(ctx, 5, 8 + bob, 6, 5, P.outline)
-      px(ctx, 6, 8 + bob, 4, 4, '#38a638')
-      px(ctx, 4, 12, 3, 3, P.outline)
-      px(ctx, 9, 12, 3, 3, P.outline)
-      break
     case 'snake':
       px(ctx, 2, 7 + bob, 12, 6, P.outline)
       px(ctx, 3, 8 + bob, 10, 4, '#3d9e54')
@@ -1822,7 +1811,6 @@ export function getSpriteAtlas(): SpriteAtlas | null {
     'zombie',
     'slime',
     'skeleton',
-    'creeper',
     'snake',
     'knight',
     'sheep',

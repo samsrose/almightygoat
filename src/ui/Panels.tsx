@@ -11,6 +11,7 @@ import {
 import type { GameRenderer } from '../game/renderer'
 import { formatPlaneLabel, type FurnitureEntity, type StationType } from '../game/types'
 import type { ActivePanel } from './Hud'
+import { ItemTooltip, itemHoverHandlers, type ItemHover } from './ItemTooltip'
 import { Leaderboards } from './Leaderboards'
 import {
   FbButton,
@@ -46,8 +47,14 @@ function CraftingPanel(props: {
 }) {
   const { engine, renderer } = props
   const [query, setQuery] = useState('')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [recipeHover, setRecipeHover] = useState<ItemHover | null>(null)
   const needle = query.trim().toLowerCase()
   const recipes = getRecipesForStation(props.station).filter((recipe) => recipeMatchesQuery(recipe, needle))
+  const selected = recipes.find((recipe) => recipe.id === selectedId) ?? recipes[0] ?? null
+  const stationReady = props.availableStations.has(props.station)
+  const creative = engine.mode === 'creative'
+  const selectedIcon = selected ? renderer.getItemIconDataUrl(selected.outputId) : ''
 
   return (
     <>
@@ -78,89 +85,141 @@ function CraftingPanel(props: {
         </div>
       )}
 
-      <FbScrollFade style={{ maxHeight: '52vh' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingBottom: 4 }}>
-          {recipes.length === 0 && (
-            <div style={{ fontSize: 'var(--font-size-body)', color: 'var(--faint)', padding: '12px 0' }}>
-              No recipes match that search.
-            </div>
-          )}
-          {recipes.map((rec) => {
-            const outDef = getItemDef(rec.outputId)
-            const icon = renderer.getItemIconDataUrl(rec.outputId)
-            const ready =
-              props.availableStations.has(props.station) &&
-              canCraft(engine.player.inventory, rec, engine.mode === 'creative')
-            return (
-              <div key={rec.id} className="fb-row">
-                {icon && (
-                  <img
-                    src={icon}
-                    width={24}
-                    height={24}
-                    alt=""
-                    style={{ imageRendering: 'pixelated', flexShrink: 0 }}
-                  />
-                )}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 'var(--font-size-body)', fontWeight: 500 }}>
-                    {outDef.name}
-                    {rec.outputCount > 1 && (
-                      <span className="fb-mono" style={{ color: 'var(--muted)', marginLeft: 6 }}>
-                        ×{rec.outputCount}
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      gap: 8,
-                      fontSize: 'var(--font-size-label)',
-                      color: 'var(--muted)',
-                    }}
-                  >
-                    {rec.ingredients.map((ing) => {
-                      const have = countItem(engine.player.inventory, ing.id)
-                      const enough = have >= ing.count || engine.mode === 'creative'
-                      return (
-                        <span
-                          key={ing.id}
-                          style={{ color: enough ? 'var(--brand-ink)' : 'var(--muted)' }}
-                        >
-                          {getItemDef(ing.id).name}{' '}
-                          <span className="fb-mono">
-                            {have}/{ing.count}
-                          </span>
-                        </span>
-                      )
-                    })}
-                  </div>
-                </div>
-                {ready ? (
-                  <FbButton
-                    variant="primary"
-                    size="sm"
-                    onClick={() => props.onCraft(rec.id)}
-                  >
-                    Craft
-                  </FbButton>
-                ) : (
-                  <span
-                    style={{
-                      fontSize: 'var(--font-size-label)',
-                      color: 'var(--faint)',
-                      paddingRight: 4,
-                    }}
-                  >
-                    Locked
-                  </span>
-                )}
-              </div>
-            )
-          })}
-        </div>
+      <FbScrollFade style={{ maxHeight: '42vh' }}>
+        {recipes.length === 0 ? (
+          <div style={{ fontSize: 'var(--font-size-body)', color: 'var(--faint)', padding: '12px 0' }}>
+            No recipes match that search.
+          </div>
+        ) : (
+          <div
+            className="mc-craft-grid"
+            role="listbox"
+            aria-label="Crafting recipes"
+          >
+            {recipes.map((rec) => {
+              const outDef = getItemDef(rec.outputId)
+              const icon = renderer.getItemIconDataUrl(rec.outputId)
+              const ready = stationReady && canCraft(engine.player.inventory, rec, creative)
+              const selectedRecipe = selected?.id === rec.id
+              const hoverItem = { id: rec.outputId, count: rec.outputCount }
+              const extraLines = rec.ingredients.map((ing) => {
+                const have = countItem(engine.player.inventory, ing.id)
+                return `${getItemDef(ing.id).name} ${have}/${ing.count}`
+              })
+              const showHover = (target: HTMLElement) =>
+                setRecipeHover({ item: hoverItem, rect: target.getBoundingClientRect(), extraLines })
+              return (
+                <button
+                  key={rec.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selectedRecipe}
+                  className={`mc-slot ${selectedRecipe ? 'selected' : ''} ${ready ? '' : 'locked'}`}
+                  aria-label={
+                    rec.outputCount > 1 ? `${outDef.name} ×${rec.outputCount}` : outDef.name
+                  }
+                  onMouseEnter={(event) => showHover(event.currentTarget)}
+                  onMouseLeave={() => setRecipeHover(null)}
+                  onFocus={(event) => showHover(event.currentTarget)}
+                  onBlur={() => setRecipeHover(null)}
+                  onClick={() => setSelectedId(rec.id)}
+                >
+                  {icon && (
+                    <img
+                      src={icon}
+                      width={26}
+                      height={26}
+                      alt=""
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                  )}
+                  {rec.outputCount > 1 && (
+                    <span
+                      className="fb-mono"
+                      style={{
+                        position: 'absolute',
+                        bottom: 2,
+                        right: 4,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: '#ffffff',
+                        textShadow: '1.5px 1.5px 0 #000',
+                      }}
+                    >
+                      {rec.outputCount}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        )}
       </FbScrollFade>
+
+      {selected && (
+        <div className="fb-row mc-craft-detail">
+          {selectedIcon ? (
+            <img
+              src={selectedIcon}
+              width={28}
+              height={28}
+              alt=""
+              style={{ imageRendering: 'pixelated', flexShrink: 0 }}
+            />
+          ) : null}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 'var(--font-size-body)', fontWeight: 500 }}>
+              {getItemDef(selected.outputId).name}
+              {selected.outputCount > 1 && (
+                <span className="fb-mono" style={{ color: 'var(--muted)', marginLeft: 6 }}>
+                  ×{selected.outputCount}
+                </span>
+              )}
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 'var(--font-size-label)',
+                color: 'var(--muted)',
+              }}
+            >
+              {selected.ingredients.map((ing) => {
+                const have = countItem(engine.player.inventory, ing.id)
+                const enough = have >= ing.count || creative
+                return (
+                  <span
+                    key={ing.id}
+                    style={{ color: enough ? 'var(--brand-ink)' : 'var(--muted)' }}
+                  >
+                    {getItemDef(ing.id).name}{' '}
+                    <span className="fb-mono">
+                      {have}/{ing.count}
+                    </span>
+                  </span>
+                )
+              })}
+            </div>
+          </div>
+          {stationReady && canCraft(engine.player.inventory, selected, creative) ? (
+            <FbButton variant="primary" size="sm" onClick={() => props.onCraft(selected.id)}>
+              Craft
+            </FbButton>
+          ) : (
+            <span
+              style={{
+                fontSize: 'var(--font-size-label)',
+                color: 'var(--faint)',
+                paddingRight: 4,
+              }}
+            >
+              Locked
+            </span>
+          )}
+        </div>
+      )}
+      <ItemTooltip hover={recipeHover} />
     </>
   )
 }
@@ -181,6 +240,7 @@ export function GamePanels(props: {
   onClose: () => void
 }) {
   const { engine, renderer, panel } = props
+  const [itemHover, setItemHover] = useState<ItemHover | null>(null)
 
   if (!panel) return null
 
@@ -263,7 +323,8 @@ export function GamePanels(props: {
                     className={`mc-slot ${isEquipped ? 'selected' : ''}`}
                     style={{ aspectRatio: '1 / 1', minHeight: 44 }}
                     disabled={!item}
-                    title={def ? `${def.name}${item && item.count > 1 ? ` (x${item.count})` : ''}` : 'Empty slot'}
+                    aria-label={def ? def.name : 'Empty slot'}
+                    {...itemHoverHandlers(item, setItemHover)}
                     onClick={() => {
                       if (item) props.onEquipOrUse(idx)
                     }}
@@ -486,6 +547,20 @@ export function GamePanels(props: {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <span className="fb-badge muted">{formatPlaneLabel(r.plane)}</span>
+                  {r.kind !== 'bot' && (
+                    <span
+                      className="fb-mono"
+                      style={{
+                        fontSize: 'var(--font-size-ui)',
+                        fontWeight: 500,
+                        color: 'var(--muted)',
+                        minWidth: 28,
+                        textAlign: 'right',
+                      }}
+                    >
+                      Lv {r.level ?? 1}
+                    </span>
+                  )}
                   <span
                     className="fb-mono"
                     style={{
@@ -553,6 +628,7 @@ export function GamePanels(props: {
       {panel === 'leaderboard' && (
         <Leaderboards refreshKey={props.boardsKey} showHeading={false} />
       )}
+      <ItemTooltip hover={panel === 'bag' ? itemHover : null} />
     </FbModal>
   )
 }

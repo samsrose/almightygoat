@@ -24,6 +24,8 @@ export interface GameSession {
   trade(offerId: string): void
   moveChestItem(chestId: string, itemId: string, direction: 'take' | 'put'): void
   noteCraftOpened(): void
+  /** Teleports the player two tiles to the right. */
+  unstuck(): void
   sendChat(text: string): void
   setIdentity(id: string, handle: string, displayName: string): void
   stop(): void

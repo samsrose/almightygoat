@@ -41,6 +41,7 @@ export const clientMessages = {
   trade: z.object({ offerId: itemId }),
   chest: z.object({ chestId: itemId, itemId, direction: z.enum(['take', 'put']) }),
   openedCraft: z.object({}),
+  unstuck: z.object({}),
   chat: z.object({ text: z.string().max(400) }),
 } as const
 
@@ -56,6 +57,7 @@ export interface PrivateState {
   quests: Array<[id: string, progress: number, completed: boolean]>
   day: number
   scoreRushRemainingSec: number
+  unstuckCooldown: number
   telemetry: {
     deepestPlaneReached: number
     highestPlaneReached: number

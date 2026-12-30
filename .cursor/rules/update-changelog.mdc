@@ -1,0 +1,25 @@
+---
+description: Update CHANGELOG.md after every repo change
+alwaysApply: true
+---
+
+# Update the changelog after every change
+
+After any change in this repository, update `CHANGELOG.md` in the same turn, before finishing.
+
+- Keep a **Unreleased** section at the top for work that is not on `main` yet.
+- Put each change under **Added**, **Changed**, **Fixed**, or **Removed**.
+- Write player-facing, factual notes. Skip secrets, credentials, and internal-only noise.
+- If a later edit revises an unreleased item, update that bullet so the changelog matches the current code.
+- When work lands on `main`, move those Unreleased notes into a dated section.
+- Do not leave a completed change undocumented.
+
+Example:
+
+```markdown
+## Unreleased
+
+### Changed
+
+- Crafting ingredient costs are 1.5× the previous values, rounded to whole numbers.
+```

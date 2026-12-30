@@ -167,7 +167,7 @@ const BOT_CHAT_LINES: Record<BotRole, string[]> = {
   scavenger: [
     'racing to the cave veins first',
     'grabbing ore before nightfall',
-    'close call with a creeper, healing up',
+    'close call in the caves, healing up',
   ],
   farmer: [
     'planted wheat by the east shore',
@@ -213,7 +213,10 @@ export function createBots(world: MultiPlaneWorld): {
       hunger: 10,
       maxHunger: 10,
       hungerTick: 0,
+      regenTick: 0,
       score: 60,
+      level: 1,
+      xp: 0,
       armor: cfg.role === 'raider' ? 'iron' : null,
       tunicColor: cfg.tunicColor,
       hairColor: cfg.hairColor,
@@ -254,6 +257,7 @@ export function createBots(world: MultiPlaneWorld): {
       hurtTimer: 0,
       swingTimer: 0,
       attackCooldown: 0,
+      unstuckCooldown: 0,
       animTimer: 0,
       walkFrame: 0,
       buffs: { speedUntil: 0, lightUntil: 0, lavaResistUntil: 0, strengthUntil: 0 },
@@ -807,7 +811,7 @@ export function stepBotAI(
     return
   }
 
-  // Tactical Hostile Awareness (kite creepers, shoot bows at range, strafe melee, defend human!)
+  // Tactical Hostile Awareness (shoot bows at range, strafe melee, defend human!)
   let hostile = hooks.findNearestHostile(
     actor.plane,
     actor.x,
@@ -830,10 +834,9 @@ export function stepBotAI(
       return
     }
 
-    // Retreat when low HP or when a Creeper closes in!
-    const isCreeperDanger = hostile.kind === 'creeper' && d < 52
+    // Retreat when low HP.
     const lowHpRetreat = actor.hp < actor.maxHp * 0.35 && (brain.role === 'scavenger' || brain.role === 'farmer')
-    if (isCreeperDanger || lowHpRetreat) {
+    if (lowHpRetreat) {
       faceToward(actor, dx, dy)
       moveWithSeparation(actor, -dx / d, -dy / d, dt, true, hooks)
       if (d > 26 && countItem(actor.inventory, 'arrow') > 0 && selectBestItem(actor, (id) => id.endsWith('_bow'))) {

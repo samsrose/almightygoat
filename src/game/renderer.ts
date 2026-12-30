@@ -463,7 +463,7 @@ export class GameRenderer {
       this.drawBody(ctx, peer, camX, camY, engine.timeSec)
       const name = peer.displayName || peer.handle
       const color = peer.away ? '#8b98a5' : '#7ce8ff'
-      this.drawNameTag(ctx, name, peer.x - camX, peer.y - 12 - camY, color)
+      this.drawNameTag(ctx, `${name}  ${peer.level || 1}`, peer.x - camX, peer.y - 12 - camY, color)
     }
 
     // 9. CRISP WHITE MINICRAFT SLASH ARCS

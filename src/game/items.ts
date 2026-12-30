@@ -51,7 +51,7 @@ const TIER_STATS: Record<
   gold: { label: 'Gold', dmg: 8, mine: 6, dur: 110, stam: 1 },
   gem: { label: 'Almighty', dmg: 11, mine: 9, dur: 190, stam: 1 },
   obsidian: { label: 'Obsidian', dmg: 14, mine: 12, dur: 280, stam: 1 },
-  starsteel: { label: 'Starsteel', dmg: 19, mine: 16, dur: 420, stam: 1 },
+  starsteel: { label: 'Goatsteel', dmg: 19, mine: 16, dur: 420, stam: 1 },
 }
 
 const TOOL_ITEMS: ItemDef[] = []
@@ -190,11 +190,11 @@ const SPECIAL_ITEMS: ItemDef[] = [
   { id: 'iron_bar', name: 'Iron Bar', category: 'resource', stackable: true, description: 'Forged iron ingot for sturdy gear.' },
   { id: 'gold_ore', name: 'Gold Ore', category: 'resource', stackable: true, description: 'Mined in Cave -2.' },
   { id: 'gold_bar', name: 'Gold Bar', category: 'resource', stackable: true, description: 'Gleaming gold ingot.' },
-  { id: 'lapis', name: 'Lapis', category: 'resource', stackable: true, description: 'Mystic blue stone for potions & enchanting.' },
+  { id: 'lapis', name: 'Gems', category: 'resource', stackable: true, description: 'Mystic blue gems for potions & enchanting.' },
   { id: 'gem', name: 'Almighty', category: 'resource', stackable: true, description: 'Rare purple crystal from Depths -3.' },
   { id: 'obsidian_shard', name: 'Obsidian Shard', category: 'resource', stackable: true, description: 'Forged from Dungeon -4 obsidian veins.' },
   { id: 'mythril_bar', name: 'Mythril Bar', category: 'resource', stackable: true, description: 'Endgame abyssal metal.' },
-  { id: 'starsteel_bar', name: 'Starsteel Bar', category: 'resource', stackable: true, description: 'Supreme radiant alloy from Abyss -5.' },
+  { id: 'starsteel_bar', name: 'Goatsteel Bar', category: 'resource', stackable: true, description: 'Supreme radiant alloy from Abyss -5.' },
   { id: 'thunder_crystal', name: 'Thunder Crystal', category: 'resource', stackable: true, description: 'Storm crystal from Sky Citadel +3.' },
   { id: 'string', name: 'String', category: 'resource', stackable: true, description: 'Spun thread for bows and fishing rods.' },
   { id: 'cloth', name: 'Cloth', category: 'resource', stackable: true, description: 'Woven wool cloth for beds and sails.' },
@@ -246,9 +246,9 @@ const SPECIAL_ITEMS: ItemDef[] = [
 
   // Furniture Stations
   { id: 'workbench', name: 'Workbench', category: 'furniture', stackable: true, description: 'Unlocks tools, ladders, floors, boats & stations.', placesFurniture: 'workbench' },
-  { id: 'furnace', name: 'Furnace', category: 'furniture', stackable: true, description: 'Smelts Iron, Gold, Obsidian, Mythril & Starsteel bars.', placesFurniture: 'furnace' },
+  { id: 'furnace', name: 'Furnace', category: 'furniture', stackable: true, description: 'Smelts Iron, Gold, Obsidian, Mythril & Goatsteel bars.', placesFurniture: 'furnace' },
   { id: 'oven', name: 'Oven', category: 'furniture', stackable: true, description: 'Bakes Bread, Apple Pies & Roast Steak.', placesFurniture: 'oven' },
-  { id: 'anvil', name: 'Anvil', category: 'furniture', stackable: true, description: 'Forges Iron, Gold, Almighty, Obsidian & Starsteel gear + Armor.', placesFurniture: 'anvil' },
+  { id: 'anvil', name: 'Anvil', category: 'furniture', stackable: true, description: 'Forges Iron, Gold, Almighty, Obsidian & Goatsteel gear + Armor.', placesFurniture: 'anvil' },
   { id: 'enchanter', name: 'Enchanter Bench', category: 'furniture', stackable: true, description: 'Brews Potions & crafts Turret Totems and Air Totems.', placesFurniture: 'enchanter' },
   { id: 'loom', name: 'Loom', category: 'furniture', stackable: true, description: 'Weaves Cloth, Beds, String & Leather gear.', placesFurniture: 'loom' },
   { id: 'chest', name: 'Chest', category: 'furniture', stackable: true, description: 'Persistent shared or locked item storage.', placesFurniture: 'chest' },

@@ -147,6 +147,8 @@ export function syncPlayer(view: PlayerView, engine: GameEngine, seat: PlayerSea
   view.hp = actor.hp
   view.maxHp = actor.maxHp
   view.score = actor.score
+  view.level = actor.level
+  view.xp = actor.xp
   view.armor = actor.armor ?? ''
   view.carrying = actor.carryingFurniture?.type ?? ''
   view.heldItem = engine.getEquippedItem(actor)?.id ?? ''
@@ -170,6 +172,7 @@ export function describePrivateState(seat: PlayerSeat, hotbarSeq: number): Priva
     quests: seat.quests.map((q) => [q.id, q.progress, q.completed]),
     day: seat.day,
     scoreRushRemainingSec: Math.ceil(seat.scoreRushRemainingSec),
+    unstuckCooldown: Math.ceil(actor.unstuckCooldown),
     telemetry: {
       deepestPlaneReached: t.deepestPlaneReached,
       highestPlaneReached: t.highestPlaneReached,

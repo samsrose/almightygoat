@@ -217,6 +217,21 @@ describe('Shared worlds', () => {
     expect(again.engine.world.getTile(plane, tx, ty)).toBe(TileId.WOOD_WALL)
   }, 20_000)
 
+  test('unstuck moves the player two tiles to the right', async () => {
+    const { origin } = await startServer()
+    const ada = await play(origin, await signIn(origin, 'ada'), { mode: 'creative' })
+    const startX = ada.engine.player.x
+    const startY = ada.engine.player.y
+    ada.session.unstuck()
+    await until('the unstuck teleport', () => Math.abs(ada.engine.player.x - (startX + 32)) < 0.5)
+    expect(ada.engine.player.x).toBeCloseTo(startX + 32, 0)
+    expect(ada.engine.player.y).toBeCloseTo(startY, 0)
+    await until('the unstuck cooldown', () => ada.engine.player.unstuckCooldown > 0)
+    ada.session.unstuck()
+    await sleep(250)
+    expect(ada.engine.player.x).toBeCloseTo(startX + 32, 0)
+  })
+
   test('the server decides what crafting costs and what a bag holds', async () => {
     const { origin } = await startServer()
     const ada = await play(origin, await signIn(origin, 'ada'))

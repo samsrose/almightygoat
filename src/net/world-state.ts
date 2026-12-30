@@ -38,9 +38,11 @@ export const PlayerView = schema(
     alive: t.boolean(),
     /** Connection lost; the server is holding the seat. */
     away: t.boolean(),
-    hp: t.uint16(),
+    hp: t.float32(),
     maxHp: t.uint16(),
     score: t.uint32(),
+    level: t.uint8(),
+    xp: t.uint32(),
     armor: t.string<ArmorTier | ''>(),
     carrying: t.string<FurnitureType | ''>(),
     heldItem: t.string(),

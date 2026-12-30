@@ -8,6 +8,14 @@ import {
 } from './bots'
 import type { ActorEvent, WorldEffect } from './engine-events'
 import { getItemDef } from './items'
+import {
+  applyXp,
+  clampLevel,
+  MIN_PLAYER_LEVEL,
+  planeTravelNeedsLevel,
+  requiredLevelForPlane,
+  xpForHostileKill,
+} from './levels'
 import { moveBody, readDirection, settleBody, type MovementTraits } from './movement'
 import { createPlayerSeat, type PlayerIdentity, type PlayerSeat } from './player-seat'
 import {
@@ -19,8 +27,11 @@ import {
   removeItemFromInventory,
 } from './recipes'
 import {
+  formatPlaneLabel,
   PLANE_META,
+  TILE_SIZE,
   TileId,
+  UNSTUCK_COOLDOWN_SEC,
   WORLD_SIZE,
   type ActorState,
   type BossEntity,
@@ -96,6 +107,21 @@ const MAX_MOB_CAP = 64
 const FORGOTTEN_MOB_PX = 420
 const FROST_TITAN_RESPAWN_SEC = 180
 
+const MOB_BASE_HP: Record<MobKind, number> = {
+  sheep: 8,
+  cow: 10,
+  pig: 8,
+  slime: 10,
+  zombie: 14,
+  skeleton: 14,
+  snake: 16,
+  knight: 24,
+}
+
+function hostileMaxHp(kind: MobKind, level: number): number {
+  return MOB_BASE_HP[kind] + clampLevel(level) * 3
+}
+
 /** Chance-based loot from slain creatures. Counts stay small so combat is not a loot faucet. */
 export const MOB_DROPS: Record<MobKind, ReadonlyArray<{ id: string; count: number; chance: number }>> = {
   zombie: [
@@ -106,10 +132,6 @@ export const MOB_DROPS: Record<MobKind, ReadonlyArray<{ id: string; count: numbe
   skeleton: [
     { id: 'bone', count: 1, chance: 0.55 },
     { id: 'arrow', count: 2, chance: 0.4 },
-  ],
-  creeper: [
-    { id: 'coal', count: 1, chance: 0.55 },
-    { id: 'gem', count: 1, chance: 0.12 },
   ],
   snake: [{ id: 'snake_scale', count: 1, chance: 0.55 }],
   knight: [
@@ -363,8 +385,9 @@ export class GameEngine {
       { kind: 'skeleton', plane: -2, tx: cx + 2, ty: cy + 6, hostile: true },
       { kind: 'snake', plane: -2, tx: cx - 2, ty: cy + 4, hostile: true },
       // Depths -3
-      { kind: 'creeper', plane: -3, tx: cx + 5, ty: cy + 8, hostile: true },
       { kind: 'knight', plane: -3, tx: cx + 1, ty: cy + 10, hostile: true },
+      { kind: 'knight', plane: -3, tx: cx + 13, ty: cy + 8, hostile: true },
+      { kind: 'knight', plane: -3, tx: cx - 3, ty: cy + 12, hostile: true },
       // Dungeon -4
       { kind: 'knight', plane: -4, tx: cx - 6, ty: cy + 2, hostile: true },
       { kind: 'skeleton', plane: -4, tx: cx + 6, ty: cy + 2, hostile: true },
@@ -383,19 +406,8 @@ export class GameEngine {
     y: number,
     hostile: boolean,
   ): MobEntity {
-    const level = Math.max(1, Math.abs(plane) + 1)
-    const baseHp: Record<MobKind, number> = {
-      sheep: 8,
-      cow: 10,
-      pig: 8,
-      slime: 10,
-      zombie: 14,
-      skeleton: 14,
-      creeper: 16,
-      snake: 16,
-      knight: 24,
-    }
-    const maxHp = baseHp[kind] + (hostile ? level * 3 : 0)
+    const level = hostile ? this.nearestHumanLevel(plane, x, y) : MIN_PLAYER_LEVEL
+    const maxHp = hostile ? hostileMaxHp(kind, level) : MOB_BASE_HP[kind]
     const mob: MobEntity = {
       id: `mob_${this.seq++}`,
       kind,
@@ -418,6 +430,50 @@ export class GameEngine {
     }
     this.mobs.push(mob)
     return mob
+  }
+
+  /** Living humans on this plane; used to scale nearby hostiles. */
+  private nearestHumanLevel(plane: PlaneId, x: number, y: number): number {
+    let bestLevel = MIN_PLAYER_LEVEL
+    let bestDist = Infinity
+    for (const seat of this.seats) {
+      const actor = seat.actor
+      if (seat.away || actor.isBot || !actor.alive || actor.plane !== plane) continue
+      const dist = Math.hypot(actor.x - x, actor.y - y)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestLevel = clampLevel(actor.level)
+      }
+    }
+    return bestLevel
+  }
+
+  private scaleMobToNearestPlayer(mob: MobEntity): void {
+    if (!mob.hostile) return
+    const level = this.nearestHumanLevel(mob.plane, mob.x, mob.y)
+    if (mob.level === level && mob.maxHp === hostileMaxHp(mob.kind, level)) return
+    const ratio = mob.maxHp > 0 ? mob.hp / mob.maxHp : 1
+    mob.level = level
+    mob.maxHp = hostileMaxHp(mob.kind, level)
+    mob.hp = Math.max(1, Math.min(mob.maxHp, Math.round(mob.maxHp * ratio)))
+  }
+
+  /** Keep living hostiles matched to the nearest player on their plane. */
+  syncMobLevels(): void {
+    for (const mob of this.mobs) this.scaleMobToNearestPlayer(mob)
+  }
+
+  private grantHostileKillXp(attacker: ActorState, mob: MobEntity): void {
+    if (!mob.hostile || attacker.isBot) return
+    const seat = this.seatOf(attacker)
+    if (!seat) return
+    const next = applyXp(attacker.level, attacker.xp, xpForHostileKill(attacker.level))
+    attacker.level = next.level
+    attacker.xp = next.xp
+    if (next.leveled) {
+      this.toast(attacker, `Reached level ${next.level}!`)
+      this.syncMobLevels()
+    }
   }
 
   getEquippedItem(actor: ActorState) {
@@ -544,20 +600,27 @@ export class GameEngine {
       if (!this.hasClearLineToTile(p, c.tx, c.ty)) continue
       const tile = this.world.getTile(p.plane, c.tx, c.ty)
       const isAdj = Math.abs(c.tx - own.tx) + Math.abs(c.ty - own.ty) <= 1
-      if (isAdj && tile === TileId.LADDER_UP) return { tx: c.tx, ty: c.ty, label: '[E] Climb up' }
+      if (isAdj && tile === TileId.LADDER_UP) {
+        return { tx: c.tx, ty: c.ty, label: this.planeTravelHint(p, (p.plane + 1) as PlaneId, '[E] Climb up') }
+      }
       if (isAdj && tile === TileId.LADDER_DOWN) return { tx: c.tx, ty: c.ty, label: '[E] Climb down' }
       if (isAdj && tile === TileId.STAIRS_UP) {
+        const dest = (p.plane === 0 ? 2 : p.plane + 1) as PlaneId
+        const open =
+          p.plane === -1 ? '[E] Surface 0' : p.plane < 0 ? `[E] Cave ${p.plane + 1}` : '[E] Sky +2'
         return {
           tx: c.tx,
           ty: c.ty,
-          label: p.plane === -1 ? '[E] Surface 0' : p.plane < 0 ? `[E] Cave ${p.plane + 1}` : '[E] Sky +2',
+          label: this.planeTravelHint(p, dest, open),
         }
       }
       if (isAdj && tile === TileId.STAIRS_DOWN) {
+        const dest = (p.plane === 2 ? 0 : p.plane - 1) as PlaneId
+        const open = p.plane === 2 ? '[E] Surface 0' : p.plane === 0 ? '[E] Cave -1' : '[E] Descend'
         return {
           tx: c.tx,
           ty: c.ty,
-          label: p.plane === 2 ? '[E] Surface 0' : p.plane === 0 ? '[E] Cave -1' : '[E] Descend',
+          label: this.planeTravelHint(p, dest, open),
         }
       }
       if (tile === TileId.DOOR_CLOSED) return { tx: c.tx, ty: c.ty, label: '[E] Open door' }
@@ -928,6 +991,9 @@ export class GameEngine {
   }
 
   private updateActorVitals(actor: ActorState, dt: number): void {
+    if (actor.unstuckCooldown > 0) {
+      actor.unstuckCooldown = Math.max(0, actor.unstuckCooldown - dt)
+    }
     if (!actor.alive) {
       actor.respawnTimer -= dt
       if (actor.respawnTimer <= 0) {
@@ -950,15 +1016,21 @@ export class GameEngine {
 
     settleBody(this.world, actor, dt)
 
-    // Gentle hunger drain & health regen when well-fed
+    // Hunger drains slowly. A full hunger bar regenerates 0.5 HP every second.
     if (this.mode !== 'creative') {
       actor.hungerTick += dt
       if (actor.hungerTick >= 26) {
         actor.hungerTick = 0
         if (actor.hunger > 0) actor.hunger = Math.max(0, actor.hunger - 0.5)
-        if (actor.hunger >= 7 && actor.hp < actor.maxHp) {
-          actor.hp = Math.min(actor.maxHp, actor.hp + 1)
+      }
+      if (hungerBarFull(actor) && actor.hp < actor.maxHp) {
+        actor.regenTick = (actor.regenTick ?? 0) + dt
+        while (actor.regenTick >= 1) {
+          actor.regenTick -= 1
+          actor.hp = Math.min(actor.maxHp, actor.hp + 0.5)
         }
+      } else {
+        actor.regenTick = 0
       }
     } else {
       actor.stamina = actor.maxStamina
@@ -1525,6 +1597,7 @@ export class GameEngine {
         tile === TileId.STAIRS_UP && actor.plane === 0 ? 2 : actor.plane + 1
       ) as PlaneId
       if (targetPlane > 3) return false
+      if (!this.allowPlaneTravel(actor, targetPlane)) return false
       actor.plane = targetPlane
       actor.x = tx * 16 + 8
       actor.y = ty * 16 + 8
@@ -1542,6 +1615,7 @@ export class GameEngine {
         tile === TileId.STAIRS_DOWN && actor.plane === 2 ? 0 : actor.plane - 1
       ) as PlaneId
       if (targetPlane < -5) return false
+      if (!this.allowPlaneTravel(actor, targetPlane)) return false
       actor.plane = targetPlane
       actor.x = tx * 16 + 8
       actor.y = ty * 16 + 8
@@ -1555,6 +1629,29 @@ export class GameEngine {
       return true
     }
     return false
+  }
+
+  /** Humans must meet the destination plane's level. Bots and Tutorial Island skip the gate. */
+  private allowPlaneTravel(actor: ActorState, targetPlane: PlaneId): boolean {
+    const blocked = this.planeLevelBlock(actor, targetPlane)
+    if (!blocked) return true
+    if (this.seatOf(actor)) this.toast(actor, blocked)
+    return false
+  }
+
+  private planeTravelHint(actor: ActorState, targetPlane: PlaneId, openLabel: string): string {
+    const need = requiredLevelForPlane(targetPlane)
+    if (!this.planeLevelBlock(actor, targetPlane)) return openLabel
+    return `[E] Needs Lv ${need}`
+  }
+
+  private planeLevelBlock(actor: ActorState, targetPlane: PlaneId): string | null {
+    if (this.mode === 'tutorial' || actor.isBot) return null
+    if (!planeTravelNeedsLevel(actor.plane, targetPlane)) return null
+    const need = requiredLevelForPlane(targetPlane)
+    if (clampLevel(actor.level) >= need) return null
+    if (targetPlane >= 2) return `The sky requires level ${need}.`
+    return `${formatPlaneLabel(targetPlane)} requires level ${need}.`
   }
 
   placeTileItem(actor: ActorState, itemId: string, tx: number, ty: number): boolean {
@@ -1783,6 +1880,23 @@ export class GameEngine {
     if (Number.isInteger(index) && index >= 0 && index < 9) actor.hotbarIndex = index
   }
 
+  /** Nudges a stuck player two tiles to the right, even through a blocking tile. */
+  unstuck(actor: ActorState): boolean {
+    if (!actor.alive) return false
+    if (actor.unstuckCooldown > 0) {
+      const left = Math.ceil(actor.unstuckCooldown)
+      const minutes = Math.floor(left / 60)
+      const seconds = String(left % 60).padStart(2, '0')
+      this.toast(actor, `Unstuck ready in ${minutes}:${seconds}`)
+      return false
+    }
+    const edge = 12
+    const maxX = WORLD_SIZE * TILE_SIZE - edge
+    actor.x = Math.max(edge, Math.min(maxX, actor.x + 2 * TILE_SIZE))
+    actor.unstuckCooldown = UNSTUCK_COOLDOWN_SEC
+    return true
+  }
+
   /** Clicking a bag slot: eat, drink or wear it, equip it, or bring it into the hotbar. */
   useSlot(actor: ActorState, index: number): void {
     const item = actor.inventory[index]
@@ -1872,6 +1986,7 @@ export class GameEngine {
         attacker.score += mob.hostile ? 25 + mob.level * 10 : 12
         const brain = this.botBrains.get(attacker.id)
         if (brain) brain.kpis.mobsSlain++
+        this.grantHostileKillXp(attacker, mob)
       }
 
       for (const drop of MOB_DROPS[mob.kind]) {
@@ -1981,6 +2096,7 @@ export class GameEngine {
 
   private updateMobs(dt: number): void {
     const actors = this.allActors
+    this.syncMobLevels()
     for (let i = this.mobs.length - 1; i >= 0; i--) {
       const mob = this.mobs[i]
       if (mob.hurtTimer > 0) mob.hurtTimer = Math.max(0, mob.hurtTimer - dt)
@@ -2033,12 +2149,6 @@ export class GameEngine {
         }
 
         if (dist < 16 && mob.attackCooldown <= 0) {
-          if (mob.kind === 'creeper') {
-            this.emitBurst(mob.plane, mob.x, mob.y, '#ff9838', 16)
-            this.damageActor(target, 6, 'Creeper', (dx / dist) * 180, (dy / dist) * 180)
-            this.mobs.splice(i, 1)
-            continue
-          }
           mob.attackCooldown = 1.0
           this.damageActor(
             target,
@@ -2091,7 +2201,10 @@ export class GameEngine {
       updateBossAI(boss, dt, actors, {
         spawnProjectile: (p) => this.projectiles.push(p),
         spawnMob: (m) => {
-          if (this.mobs.length < 48) this.mobs.push(m)
+          if (this.mobs.length < 48) {
+            this.scaleMobToNearestPlayer(m)
+            this.mobs.push(m)
+          }
         },
         damageActor: (a, dmg, src, kbX, kbY) => this.damageActor(a, dmg, src, kbX, kbY),
         emitParticle: (plane, x, y, color, count) => this.emitBurst(plane, x, y, color, count),
@@ -2288,7 +2401,7 @@ export class GameEngine {
           ? ['zombie', 'slime']
           : plane === -2
             ? ['skeleton', 'snake']
-            : ['creeper', 'knight', 'skeleton']
+            : ['knight', 'skeleton']
       this.spawnMobEntity(pool[Math.floor(this.rng() * pool.length)], plane, sx, sy, true)
     }
   }
@@ -2529,6 +2642,7 @@ export class GameEngine {
     name: string
     plane: PlaneId
     score: number
+    level?: number
     kind: 'self' | 'human' | 'bot'
     role?: string
   }> {
@@ -2538,6 +2652,7 @@ export class GameEngine {
       name: string
       plane: PlaneId
       score: number
+      level?: number
       kind: 'self' | 'human' | 'bot'
       role?: string
     }> = [
@@ -2547,6 +2662,7 @@ export class GameEngine {
         name: this.player.displayName || this.player.handle,
         plane: this.player.plane,
         score: this.player.score,
+        level: this.player.level,
         kind: 'self',
       },
     ]
@@ -2557,6 +2673,7 @@ export class GameEngine {
         name: peer.displayName || peer.handle,
         plane: peer.plane,
         score: peer.score,
+        level: peer.level,
         kind: 'human',
       })
     }
@@ -2604,4 +2721,9 @@ export class GameEngine {
     if (dir === 'left') return { x: -1, y: 0 }
     return { x: 1, y: 0 }
   }
+}
+
+/** True when every hunger icon on the HUD is filled. */
+function hungerBarFull(actor: ActorState): boolean {
+  return actor.hunger >= actor.maxHunger - 0.5
 }

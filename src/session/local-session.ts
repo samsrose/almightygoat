@@ -58,6 +58,10 @@ export class LocalSession implements GameSession {
     this.engine.telemetry.openedCraft = true
   }
 
+  unstuck(): void {
+    this.engine.unstuck(this.engine.player)
+  }
+
   sendChat(text: string): void {
     this.engine.say(this.engine.player, text)
   }

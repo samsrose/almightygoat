@@ -5,11 +5,13 @@
 
 import type { GameEngine } from './engine'
 import { getItemDef } from './items'
+import { normalizeProgress } from './levels'
 import type { PlayerSeat } from './player-seat'
 import { SLOT_RE, type WorldSummary } from './profile'
 import { packEdits, unpackEdits } from './tile-codec'
 import {
   PLANES,
+  UNSTUCK_COOLDOWN_SEC,
   WORLD_SIZE,
   type ArmorTier,
   type FurnitureEntity,
@@ -39,6 +41,9 @@ export interface WorldSave {
     stamina: number
     hunger: number
     score: number
+    level: number
+    xp: number
+    unstuckCooldown?: number
     armor: ArmorTier | null
     hotbarIndex: number
     spawn: [number, number, number]
@@ -152,6 +157,9 @@ export function snapshotSeat(engine: GameEngine, seat: PlayerSeat, slot: string)
       stamina: Math.round(p.stamina * 10) / 10,
       hunger: p.hunger,
       score: p.score,
+      level: p.level,
+      xp: p.xp,
+      unstuckCooldown: Math.round((p.unstuckCooldown ?? 0) * 10) / 10,
       armor: p.armor,
       hotbarIndex: p.hotbarIndex,
       spawn: [p.spawnPlane, Math.round(p.spawnX), Math.round(p.spawnY)],
@@ -245,10 +253,14 @@ export function restoreSeat(engine: GameEngine, seat: PlayerSeat, save: WorldSav
   p.prevX = p.x
   p.prevY = p.y
   p.prevPlane = p.plane
-  p.hp = Math.max(1, Math.min(p.maxHp, Math.round(finite(sp.hp, p.maxHp))))
+  p.hp = Math.max(1, Math.min(p.maxHp, finite(sp.hp, p.maxHp)))
   p.stamina = Math.max(0, Math.min(p.maxStamina, finite(sp.stamina, p.maxStamina)))
   p.hunger = Math.max(0, Math.min(p.maxHunger, finite(sp.hunger, p.maxHunger)))
   p.score = Math.max(0, Math.round(finite(sp.score, 0)))
+  const progress = normalizeProgress(sp.level, sp.xp)
+  p.level = progress.level
+  p.xp = progress.xp
+  p.unstuckCooldown = Math.max(0, Math.min(UNSTUCK_COOLDOWN_SEC, finite(sp.unstuckCooldown, 0)))
   p.armor = sp.armor ?? null
   p.hotbarIndex = Math.max(0, Math.min(8, Math.round(finite(sp.hotbarIndex, 0))))
   if (Array.isArray(sp.spawn)) {
@@ -284,6 +296,7 @@ export function restoreSeat(engine: GameEngine, seat: PlayerSeat, save: WorldSav
 
   seat.day = Math.max(0, Math.round(finite(save.day, 0)))
   seat.playSec = Math.max(0, finite(save.playSec, 0))
+  engine.syncMobLevels()
   return true
 }
 

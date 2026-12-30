@@ -74,7 +74,7 @@ export interface GameControls {
 
 function panelShortcut(e: KeyboardEvent): PanelShortcut | null {
   if (e.key === '?' || e.code === 'F1') return 'help'
-  if (e.code === 'KeyI' || e.code === 'Tab') return 'bag'
+  if (e.code === 'KeyB' || e.code === 'KeyI' || e.code === 'Tab') return 'bag'
   if (e.code === 'KeyC' || e.code === 'KeyZ') return 'craft'
   if (e.code === 'KeyQ') return 'quests'
   return null

@@ -247,9 +247,12 @@ describe('Headless Multi-Bot Survival Simulation', () => {
     }
     expect(eng.world.getTile(0, sky.tx, sky.ty + 1)).not.toBe(TileId.HARD_ROCK)
 
-    // Step into the breached gap (cardinally adjacent to skyStairs) and enter Sky +2 cleanly!
+    // Step into the breached gap (cardinally adjacent to skyStairs). Sky +2 still needs level 5.
     eng.player.x = sky.tx * 16 + 8
     eng.player.y = (sky.ty + 1) * 16 + 8
+    expect(eng.handleWorldClick(sky.tx, sky.ty, 'right')).toBe(false)
+    expect(eng.player.plane).toBe(0)
+    eng.player.level = 5
     expect(eng.handleWorldClick(sky.tx, sky.ty, 'right')).toBe(true)
     expect(eng.player.plane).toBe(2)
   })

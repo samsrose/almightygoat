@@ -5,6 +5,8 @@ export const WORLD_SIZE = 128
 export const CHUNK_SIZE = 16
 export const CHUNKS_PER_AXIS = WORLD_SIZE / CHUNK_SIZE
 export const TILE_SIZE = 16
+/** Unstuck can be used once every 10 minutes. */
+export const UNSTUCK_COOLDOWN_SEC = 10 * 60
 
 export function formatPlaneLabel(plane: PlaneId): string {
   if (plane === 0) return 'Surface 0'
@@ -76,7 +78,7 @@ export const PLANE_META: Record<PlaneId, PlaneMeta> = {
   [-2]: {
     id: -2,
     code: 'CAVE -2',
-    name: 'Gold & Lapis Caverns',
+    name: 'Gold & Gems Caverns',
     baseDarkness: 0.86,
     ambientTint: '#070910',
     music: 'cave',
@@ -251,7 +253,6 @@ export type MobKind =
   | 'zombie'
   | 'slime'
   | 'skeleton'
-  | 'creeper'
   | 'snake'
   | 'knight'
   | 'sheep'
@@ -285,7 +286,6 @@ export interface MobEntity {
   aiTimer: number
   moveDirX: number
   moveDirY: number
-  fuseTimer?: number
   animFrame: number
   tamedBy?: string
 }
@@ -411,7 +411,13 @@ export interface ActorState {
   hunger: number
   maxHunger: number
   hungerTick: number
+  /** Seconds toward the next 0.5 HP regen tick while the hunger bar is full. */
+  regenTick: number
   score: number
+  /** Combat rank from 1 to 9. Bosses are level 10. */
+  level: number
+  /** XP toward the next level. Level 9 stores 0. */
+  xp: number
   armor: ArmorTier | null
   tunicColor: string
   hairColor: string
@@ -426,6 +432,8 @@ export interface ActorState {
   hurtTimer: number
   swingTimer: number
   attackCooldown: number
+  /** Seconds until Unstuck can be used again. */
+  unstuckCooldown: number
   animTimer: number
   walkFrame: number
   buffs: ActiveBuffs
@@ -523,6 +531,8 @@ export interface RemotePeerSnapshot {
   hp: number
   maxHp: number
   score: number
+  level: number
+  xp: number
   armor: ArmorTier | null
   tunicColor: string
   hairColor: string
