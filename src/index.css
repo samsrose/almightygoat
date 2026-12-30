@@ -1,5 +1,5 @@
 /* Adventures of the Almighty UI: chunky, rounded and grassy, drawn from the world's own art (grass, sand,
- * planks, water) and the Community cover's lockup (a fat green title with a dark
+ * planks, water) and the title lockup (a fat green title with a dark
  * outline, a sky-blue pill). Two themes: Forest (dark, default) and Meadow (light). */
 
 @font-face {
@@ -826,7 +826,7 @@ canvas {
   white-space: nowrap;
 }
 
-/* ---------- Title lockup (matches the Community cover) ---------- */
+/* ---------- Title lockup ---------- */
 .mb-lockup {
   display: flex;
   flex-direction: column;

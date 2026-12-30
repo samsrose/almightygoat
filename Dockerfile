@@ -4,12 +4,8 @@ WORKDIR /app
 
 # Client build variables (Vite inlines these into the browser bundle at build time).
 ARG VITE_DISCORD_CLIENT_ID=
-ARG VITE_GAME_ID=minicraft-skyward
-ARG VITE_GAME_VERSION=1.0.0
 ARG VITE_SITE_URL=https://webprojecthosting.com/
 ENV VITE_DISCORD_CLIENT_ID=$VITE_DISCORD_CLIENT_ID \
-    VITE_GAME_ID=$VITE_GAME_ID \
-    VITE_GAME_VERSION=$VITE_GAME_VERSION \
     VITE_SITE_URL=$VITE_SITE_URL
 
 COPY package.json bun.lock ./

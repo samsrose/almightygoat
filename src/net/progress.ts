@@ -14,7 +14,7 @@ import {
   type PlayerSettings,
 } from '../game/profile'
 import { pickNewerSave, slotFor, snapshotWorld, summarize, type WorldSave } from '../game/save'
-import { gameSdk } from '../sdk/freebuff-game-sdk'
+import { playerAccount } from '../sdk/player-account'
 
 const PROFILE_KEY = 'minicraft_skyward_profile_v1'
 const SAVE_KEY_PREFIX = 'minicraft_skyward_save_v1:'
@@ -68,7 +68,7 @@ async function api<T>(
       method,
       headers: {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        ...gameSdk.getAuthHeaders(),
+        ...playerAccount.getAuthHeaders(),
       },
       body,
       keepalive: opts.keepalive,
@@ -117,13 +117,12 @@ export class ProgressStore {
       this.profile = normalizeProfile(local.value)
       this.emit()
     }
-    this.ready = gameSdk.init().then(() => this.adoptIdentity())
-    // The identity can change after start: Community's sign-in arrives late, or mid-visit.
-    gameSdk.subscribe((st) => {
+    this.ready = playerAccount.init().then(() => this.adoptIdentity())
+    // The identity can change after start, when Discord sign-in finishes.
+    playerAccount.subscribe((st) => {
       const id = st.player.userId
-      // Only server sessions count (guest:…, fb:… or discord:…), not the raw id Community sends first.
-      const session =
-        id.startsWith('guest:') || id.startsWith('fb:') || id.startsWith('discord:')
+      // Only server sessions count (guest:… or discord:…).
+      const session = id.startsWith('guest:') || id.startsWith('discord:')
       if (this.owner && st.ready && session && id !== this.owner) {
         this.ready = this.adoptIdentity()
       }
@@ -133,11 +132,11 @@ export class ProgressStore {
 
   /** Local copies made by this player, or by the guest just merged into this account. */
   private localIsMine(owner: string): boolean {
-    return owner === this.owner || (gameSdk.mergedGuestId !== null && owner === gameSdk.mergedGuestId)
+    return owner === this.owner || (playerAccount.mergedGuestId !== null && owner === playerAccount.mergedGuestId)
   }
 
   private async adoptIdentity(): Promise<void> {
-    const owner = gameSdk.getState().player.userId
+    const owner = playerAccount.getState().player.userId
     this.owner = owner
     this.submitted = {}
     const local = readLocal<PlayerProfile>(PROFILE_KEY)
@@ -219,7 +218,7 @@ export class ProgressStore {
       if (checkBoardValue(board, value) === null) continue
       if ((this.submitted[board] ?? 0) >= value) continue
       this.submitted[board] = value
-      const res = await gameSdk.reportScore({ board, score: value })
+      const res = await playerAccount.reportScore({ board, score: value })
       if (typeof res?.best === 'number') {
         this.submitted[board] = Math.max(value, res.best)
         this.scoresVersion++

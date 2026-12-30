@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Trophy } from 'lucide-react'
 import { BOARDS, formatBoardValue, getBoard, type BoardId } from '../game/leaderboards'
-import { gameSdk } from '../sdk/freebuff-game-sdk'
+import { playerAccount } from '../sdk/player-account'
 import { FbSegmented } from './primitives'
 
 interface BoardEntry {
@@ -38,7 +38,7 @@ export function Leaderboards(props: {
     setData(boardCache.get(board) ?? null)
     setFailed(false)
     void fetch(`/api/leaderboard?board=${board}&limit=${limit}`, {
-      headers: gameSdk.getAuthHeaders(),
+      headers: playerAccount.getAuthHeaders(),
     })
       .then((r) => (r.ok ? (r.json() as Promise<BoardData>) : Promise.reject(new Error(String(r.status)))))
       .then((next) => {

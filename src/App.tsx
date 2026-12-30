@@ -17,7 +17,7 @@ import {
   takeDiscordSessionToken,
   type DiscordIdentity,
 } from './sdk/discord'
-import { gameSdk, type BridgeInitState } from './sdk/freebuff-game-sdk'
+import { playerAccount, type AccountState } from './sdk/player-account'
 import type { ConnectionStatus, GameSession } from './session/game-session'
 import { LocalSession } from './session/local-session'
 import { RoomSession } from './session/room-session'
@@ -39,7 +39,7 @@ export function App() {
   /** A new guest name still on its way to the server, which reads names from the session. */
   const renamingRef = useRef<Promise<void> | null>(null)
 
-  const [sdkState, setSdkState] = useState<BridgeInitState>(() => gameSdk.getState())
+  const [accountState, setAccountState] = useState<AccountState>(() => playerAccount.getState())
   const [discordUser, setDiscordUser] = useState<DiscordIdentity | null>(null)
   // Inside a Discord Activity the game name is always the Discord name; there is no name choice.
   const [inDiscord] = useState(() => isInDiscordActivity())
@@ -120,16 +120,16 @@ export function App() {
     // Back from the Discord website sign-in (/api/discord/callback): take the session token
     // out of the URL fragment at once, before any request can stall.
     const sessionToken = takeDiscordSessionToken()
-    const unsub = gameSdk.subscribe(setSdkState)
-    void gameSdk.init().then(async (st) => {
+    const unsub = playerAccount.subscribe(setAccountState)
+    void playerAccount.init().then(async (st) => {
       sessionRef.current?.setIdentity(st.player.userId, st.player.handle, st.player.displayName)
       if (st.params.room) {
-        gameSdk.track('invite_joined', { room: st.params.room })
+        playerAccount.track('invite_joined', { room: st.params.room })
       }
       // Adopt the Discord session as this browser's session; the Discord name stays locked.
       if (sessionToken && !st.player.authenticated) {
-        const ok = await gameSdk.adoptSessionToken(sessionToken)
-        const next = gameSdk.getState()
+        const ok = await playerAccount.adoptSessionToken(sessionToken)
+        const next = playerAccount.getState()
         if (ok) {
           sessionRef.current?.setIdentity(next.player.userId, next.player.handle, next.player.displayName)
           showToast(`Signed in as ${next.player.displayName}`)
@@ -145,13 +145,13 @@ export function App() {
         if (isInDiscordActivity()) setDiscordStatus('failed')
         return
       }
-      const ok = await gameSdk.signInWithDiscord(du.accessToken)
+      const ok = await playerAccount.signInWithDiscord(du.accessToken)
       if (!ok) {
         setDiscordStatus('failed')
         return
       }
       setDiscordUser(du)
-      const st = gameSdk.getState()
+      const st = playerAccount.getState()
       sessionRef.current?.setIdentity(st.player.userId, st.player.handle, st.player.displayName)
       setDiscordStatus('ready')
     })
@@ -160,12 +160,12 @@ export function App() {
     }
   }, [])
 
-  // Keep the running world's player in step with the identity (e.g. a late Discord or Freebuff sign-in).
+  // Keep the running world's player in step with the identity (e.g. a late Discord sign-in).
   useEffect(() => {
-    if (!sdkState.ready) return
-    const { userId, handle, displayName } = sdkState.player
+    if (!accountState.ready) return
+    const { userId, handle, displayName } = accountState.player
     sessionRef.current?.setIdentity(userId, handle, displayName)
-  }, [sdkState.ready, sdkState.player.userId, sdkState.player.handle, sdkState.player.displayName])
+  }, [accountState.ready, accountState.player.userId, accountState.player.handle, accountState.player.displayName])
 
   const openCraftingPanel = useCallback((st: StationType) => {
     sessionRef.current?.noteCraftOpened()
@@ -201,7 +201,7 @@ export function App() {
 
   const bootLocal = useCallback(
     (mode: GameMode, worldId: string, save: WorldSave | null) => {
-      const { player, params } = gameSdk.getState()
+      const { player, params } = playerAccount.getState()
       // A private world regrows from its saved seed, so its saved edits line up.
       const savedSeed = save && isPrivateSlot(save.slot) ? save.seed : null
       const session: LocalSession = new LocalSession(
@@ -304,12 +304,12 @@ export function App() {
     setPanel(null)
     setTutorialVisible(showTutorial)
     setStarted(true)
-    gameSdk.syncParams({
+    playerAccount.syncParams({
       world: worldId.startsWith('world-') ? worldId : undefined,
       room: worldId.startsWith('room-') ? worldId.slice(5) : undefined,
       mode,
     })
-    gameSdk.track('session_start', { worldId, mode, includeBots: false })
+    playerAccount.track('session_start', { worldId, mode, includeBots: false })
   }
 
   const startTutorial = async () => {
@@ -339,10 +339,10 @@ export function App() {
     audio.unlock()
     if (loadingWorld) return
     setLoadingWorld(`${mode}.${worldId}`)
-    await gameSdk.init()
+    await playerAccount.init()
     await renamingRef.current
     const session: RoomSession = new RoomSession(
-      { worldId, mode, getToken: () => gameSdk.getState().player.token ?? undefined },
+      { worldId, mode, getToken: () => playerAccount.getState().player.token ?? undefined },
       {
         onEvent: (event) => handleActorEvent(session, event, screens),
         onStatus: setConnStatus,
@@ -406,7 +406,7 @@ export function App() {
   }
 
   const handleCopyInvite = async () => {
-    const res = await gameSdk.copyInviteLink({
+    const res = await playerAccount.copyInviteLink({
       world: roomLabel.startsWith('world-') ? roomLabel : undefined,
       room: roomLabel.startsWith('room-') ? roomLabel.slice(5) : undefined,
       mode: engine?.mode ?? 'survival',
@@ -434,12 +434,9 @@ export function App() {
   // In Discord the name stays locked to the Discord account. While sign-in runs the start
   // buttons wait, so a game never starts under an old guest name. If Discord sign-in
   // fails or times out, the game falls back to a normal guest who can pick a name.
-  // A Discord account can come from the Activity sign-in or from the website Discord login.
-  const isDiscordAccount =
-    sdkState.player.authenticated && sdkState.player.userId.startsWith('discord:')
   const discordPending = discordStatus === 'connecting'
-  const titleNameFromDiscord = isDiscordAccount || (inDiscord && discordStatus !== 'failed')
-  const titleName = discordPending ? 'Signing in…' : sdkState.player.displayName
+  const titleNameFromDiscord = accountState.player.authenticated || (inDiscord && discordStatus !== 'failed')
+  const titleName = discordPending ? 'Signing in…' : accountState.player.displayName
 
   return (
     <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
@@ -461,13 +458,12 @@ export function App() {
       {!started && engine && (
         <TitleOverlay
           playerName={titleName}
-          nameFromFreebuff={sdkState.player.authenticated && !isDiscordAccount}
           profile={progress.profile}
           loadingSlot={loadingWorld ?? (discordPending ? 'discord' : null)}
-          boardsKey={`${sdkState.ready ? sdkState.player.userId : 'anon'}:${progress.scoresVersion}`}
+          boardsKey={`${accountState.ready ? accountState.player.userId : 'anon'}:${progress.scoresVersion}`}
           initialRoom={
-            sdkState.params.room
-              ? `room-${sdkState.params.room}`
+            accountState.params.room
+              ? `room-${accountState.params.room}`
               : discordRoomCode(discordUser?.channelId)
                 ? `room-${discordRoomCode(discordUser?.channelId)}`
                 : undefined
@@ -475,27 +471,26 @@ export function App() {
           nameFromDiscord={titleNameFromDiscord}
           avatarUrl={discordUser?.avatarUrl ?? null}
           discordLoginUrl={
-            !inDiscord && !sdkState.inIframe && !sdkState.player.authenticated && discordClientId()
+            !inDiscord && !accountState.player.authenticated && discordClientId()
               ? '/api/discord/login'
               : undefined
           }
           initialMode={
-            sdkState.params.mode === 'score_rush' ||
-            sdkState.params.mode === 'creative' ||
-            sdkState.params.mode === 'survival'
-              ? sdkState.params.mode
+            accountState.params.mode === 'score_rush' ||
+            accountState.params.mode === 'creative' ||
+            accountState.params.mode === 'survival'
+              ? accountState.params.mode
               : undefined
           }
-          autoFullscreen={sdkState.autoFullscreenRequested}
           theme={theme}
           onToggleTheme={toggleTheme}
           onPlayPublic={(mode) => void startSharedWorld('world-main', mode)}
           onPlayPrivate={(code, mode) => void startSharedWorld(`room-${code}`, mode)}
           onChangeName={(name) => {
-            if (titleNameFromDiscord || name.trim() === gameSdk.getState().player.displayName) return
-            renamingRef.current = gameSdk.setDisplayName(name)
+            if (titleNameFromDiscord || name.trim() === playerAccount.getState().player.displayName) return
+            renamingRef.current = playerAccount.setDisplayName(name)
           }}
-          onRequestFullscreen={() => gameSdk.requestFullscreen('inline')}
+          onRequestFullscreen={() => playerAccount.toggleFullscreen()}
         />
       )}
 
@@ -532,7 +527,7 @@ export function App() {
             progress.setSettings({ music: next })
           }}
           onToggleTheme={toggleTheme}
-          onFullscreen={() => gameSdk.requestFullscreen('inline')}
+          onFullscreen={() => playerAccount.toggleFullscreen()}
           onSendChat={(text) => {
             session.sendChat(text)
             refreshHud()
@@ -571,7 +566,7 @@ export function App() {
           station={station}
           activeChest={activeChestId ? engine.findChest(activeChestId) : null}
           tickVersion={tickVersion}
-          boardsKey={`${sdkState.player.userId}:${progress.scoresVersion}`}
+          boardsKey={`${accountState.player.userId}:${progress.scoresVersion}`}
           onSelectStation={setStation}
           onCraft={(id) => {
             session.craft(id)
@@ -598,12 +593,7 @@ export function App() {
           title={feedback.title}
           subtitle={feedback.subtitle}
           context={feedback.context}
-          subscribed={sdkState.subscribed}
-          onSubmit={(rep) => void gameSdk.submitFeedback(rep)}
-          onSubscribe={() => {
-            gameSdk.promptSubscribe('Get notified when new Adventures of the Almighty bosses and biomes drop')
-            showToast('Subscribed to updates')
-          }}
+          onSubmit={(rep) => void playerAccount.submitFeedback(rep)}
           onClose={() => setFeedback(null)}
         />
       )}

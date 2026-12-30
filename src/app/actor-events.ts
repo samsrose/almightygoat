@@ -4,7 +4,6 @@ import { audio } from '../assets/audio'
 import type { ActorEvent } from '../game/engine-events'
 import type { StationType } from '../game/types'
 import { progress } from '../net/progress'
-import { gameSdk } from '../sdk/freebuff-game-sdk'
 import type { GameSession } from '../session/game-session'
 
 export interface FeedbackPrompt {
@@ -49,7 +48,6 @@ export function handleActorEvent(session: GameSession, event: ActorEvent, screen
       const quest = session.engine.quests.find((q) => q.id === event.questId)
       if (!quest) return
       screens.toast(`Completed ${quest.title}`)
-      gameSdk.reportProgress({ chapter: quest.id, completed: true, xpDelta: quest.rewardScore })
       keepMilestone(session)
       screens.askFeedback({
         title: `Chapter ${quest.index} cleared`,
@@ -60,13 +58,6 @@ export function handleActorEvent(session: GameSession, event: ActorEvent, screen
     }
     case 'bossDefeated':
       screens.toast(`Defeated ${event.name}`)
-      gameSdk.reportProgress({
-        level: `boss:${event.kind}`,
-        completed: true,
-        xpDelta: 500,
-        prizeId: `slayer_${event.kind}`,
-        prizeLabel: `${event.name} Slayer`,
-      })
       keepMilestone(session)
       screens.askFeedback({
         title: `${event.name} defeated`,

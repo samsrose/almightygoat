@@ -13,6 +13,20 @@ export default defineConfig({
     host: '127.0.0.1',
     port: DEV_PAGE_PORT,
     strictPort: true,
+    // Lets an ngrok tunnel reach the page, for testing the Discord Activity locally.
+    allowedHosts: ['.ngrok-free.app'],
+    fs: {
+      // Vite's defaults, plus the local game database, which a tunnel would otherwise expose.
+      deny: [
+        '.env',
+        '.env.*',
+        '*.{crt,pem,key,p12,pfx,cer,der}',
+        '.npmrc',
+        '.yarnrc.yml',
+        '**/.git/**',
+        '*.sqlite*',
+      ],
+    },
     proxy: {
       '/api': gameServer,
       '/healthz': gameServer,

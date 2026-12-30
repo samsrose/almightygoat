@@ -1,4 +1,4 @@
-// Carries a guest's progress over to the Freebuff or Discord account they sign in with, once.
+// Carries a guest's progress over to the Discord account they sign in with, once.
 // Profiles merge (bests only go up), each world keeps the longer-played copy, and the
 // guest's leaderboard bests move to the account so one person is one row on a board.
 
@@ -39,7 +39,7 @@ export async function mergeGuestIntoAccount(
   account: AccountIdentity,
   nowMs: number,
 ): Promise<boolean> {
-  const isAccount = account.playerId.startsWith('fb:') || account.playerId.startsWith('discord:')
+  const isAccount = account.playerId.startsWith('discord:')
   if (!guestId.startsWith('guest:') || !isAccount) return false
   if (await findMergedAccount(db, guestId)) return false
 

@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Bell, ThumbsDown, ThumbsUp, X } from 'lucide-react'
-import type { FeedbackReport } from '../sdk/freebuff-game-sdk'
+import { ThumbsDown, ThumbsUp, X } from 'lucide-react'
+import type { FeedbackReport } from '../sdk/player-account'
 import { FbButton } from './primitives'
 
 const TAGS = [
@@ -15,9 +15,7 @@ export function FeedbackModal(props: {
   title: string
   subtitle: string
   context: string
-  subscribed: boolean
   onSubmit: (report: FeedbackReport) => void
-  onSubscribe: () => void
   onClose: () => void
 }) {
   const [vote, setVote] = useState<'up' | 'down' | null>(null)
@@ -142,17 +140,6 @@ export function FeedbackModal(props: {
 
           {/* DESIGN.md §7: The heavier element goes last; show Send only when ready */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            {!props.subscribed && (
-              <FbButton
-                variant="secondary"
-                size="sm"
-                onClick={props.onSubscribe}
-                title="Notify me on updates"
-              >
-                <Bell size={13} />
-                <span>Notify</span>
-              </FbButton>
-            )}
             {vote && (
               <FbButton variant="primary" size="sm" onClick={handleSend}>
                 Send
