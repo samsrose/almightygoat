@@ -320,8 +320,21 @@ The client keeps using `@discord/embedded-app-sdk` (`DiscordSDK`, `ready()`,
 `authorize`, `authenticate`). The SDK has no call that opens the App Launcher,
 so the commands above are the launch trigger.
 
-When the server starts with `DISCORD_CLIENT_ID` and `DISCORD_BOT_TOKEN`, it
-runs `syncDiscordCommands` (`src/server/discord-commands.ts`): it lists the
+To check the live App Launcher entry without starting the server, set
+`VITE_DISCORD_CLIENT_ID` and `DISCORD_BOT_TOKEN` in `.env`. The command and
+the Bun server use `DISCORD_CLIENT_ID` when set. With Node 22.17+ run
+
+```sh
+npm run discord:entry-point                # Read-only check for type 4 with handler 2
+npm run discord:entry-point -- --register  # Create or update only the launch entry
+```
+
+The check accepts Discord's default launch description. Registration applies
+the project's name, description and handler. Neither command changes `/goat`.
+Vite and the Cloudflare Worker do not run registration on startup.
+
+When the Bun server starts with an application ID and `DISCORD_BOT_TOKEN`, it
+runs `syncDiscordCommands` (`src/server/discord-commands.ts`). It lists the
 app's global commands, creates the Entry Point command or patches it to
 handler `2`, and creates `/goat` or updates its description. The result is
 logged as `[discord-commands] App Launcher entry point: ...; /goat: ...`.
@@ -357,8 +370,11 @@ run `ssh vultr-docker almighty-deploy`).
 
 1. Create an application (or open the existing one) and note its Client ID and
    Client Secret. Put them in `.env` as shown in `.env.example`.
-2. Under **Activities**, turn on **Embedded App**. Discord then creates the
-   default **Launch** Entry Point command that appears in the App Launcher.
+2. Under **Activities > Settings**, turn on **Enable Activities**. Discord
+   creates the default **Launch** Entry Point command. Under **Activities >
+   URL Mappings**, map `/` to the game's public HTTPS hostname without the
+   scheme (for example `game.example.com`). If the Discord proxy returns
+   Cloudflare error 1003, check for a raw IP address in this mapping.
 3. Under **General Information**, copy the **Public Key** into `.env` as
    `DISCORD_PUBLIC_KEY`. Under **Bot**, copy the bot token into `.env` as
    `DISCORD_BOT_TOKEN` (reset it first only if you do not have it). Keep both
@@ -375,9 +391,9 @@ run `ssh vultr-docker almighty-deploy`).
    `https://95.179.178.176/api/discord/interactions` and save. Discord sends a
    signed PING and only saves the URL when the server has the matching
    `DISCORD_PUBLIC_KEY`.
-7. Add a URL Mapping with prefix `/` and target your deployed host without
-   `https://` (for example `game.example.com`; the Vultr IP
-   `95.179.178.176` also works if Discord accepts an IP target).
+7. Run `npm run discord:entry-point` to verify the global entry point. The
+   check covers registration only. Test the URL mapping by opening the
+   Activity in Discord.
 8. Add the app to your server: open `https://95.179.178.176/api/discord/login`
    in a browser (or click **Sign in with Discord** on the title screen), pick
    your server, and approve. The bot joins that server (with the
