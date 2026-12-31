@@ -1071,51 +1071,55 @@ function createHeroSprite(
   // 4-frame smooth stride cycle: 0 = stand, 1 = left stride, 2 = stand, 3 = right stride
   const leftStep = f === 1 ? 1 : f === 3 ? -1 : 0
   const bob = f === 1 || f === 3 ? -1 : 0
-  const skin = '#f2c19b'
-  const skinShade = '#d99e75'
-  const boot = '#3b2b20'
+  const skin = '#ffffffff'
+  const skinShade = '#ffffffff'
+  const boot = '#ffffffff'
+  let hairColor = '#eeeeee'
+  let hornColor = '#000000'
 
   // Rounded Minicraft+ Revived head with flowing hair locks (matching banner & gameplay ref!)
   px(ctx, 4, 1 + bob, 8, 1, P.outline)
   px(ctx, 3, 2 + bob, 10, 5, P.outline)
   px(ctx, 4, 7 + bob, 8, 1, P.outline)
-  px(ctx, 4, 2 + bob, 8, 5, hair)
-  px(ctx, 5, 2 + bob, 4, 1, '#ffffff28') // hair sheen
+  px(ctx, 4, 2 + bob, 8, 5, hairColor)
+  px(ctx, 5, 0 + bob, 2, 2, hornColor)
+  px(ctx, 9, 0 + bob, 2, 2, hornColor)
+  px(ctx, 5, 2 + bob, 4, 1, '#ffffffff') // hair sheen
 
   if (dir === 'down') {
     px(ctx, 5, 4 + bob, 6, 3, skin)
     px(ctx, 5, 6 + bob, 6, 1, skinShade)
-    px(ctx, 5, 4 + bob, 1, 1, hair) // bangs left
-    px(ctx, 10, 4 + bob, 1, 1, hair) // bangs right
+    px(ctx, 5, 4 + bob, 1, 1, hairColor) // bangs left
+    px(ctx, 10, 4 + bob, 1, 1, hairColor) // bangs right
     px(ctx, 6, 5 + bob, 1, 1, P.outline)
     px(ctx, 9, 5 + bob, 1, 1, P.outline)
   } else if (dir === 'left') {
     px(ctx, 4, 4 + bob, 4, 3, skin)
     px(ctx, 4, 6 + bob, 4, 1, skinShade)
     px(ctx, 5, 5 + bob, 1, 1, P.outline)
-    px(ctx, 8, 3 + bob, 3, 4, hair) // back hair sweep
+    px(ctx, 8, 3 + bob, 3, 4, hairColor) // back hair sweep
   } else if (dir === 'right') {
     px(ctx, 8, 4 + bob, 4, 3, skin)
     px(ctx, 8, 6 + bob, 4, 1, skinShade)
     px(ctx, 10, 5 + bob, 1, 1, P.outline)
-    px(ctx, 5, 3 + bob, 3, 4, hair) // back hair sweep
+    px(ctx, 5, 3 + bob, 3, 4, hairColor) // back hair sweep
   } else {
     // Facing up: full textured hair back + neck collar
-    px(ctx, 4, 6 + bob, 8, 1, '#00000028')
+    px(ctx, 4, 6 + bob, 8, 1, '#ffffffff')
   }
 
   // Armor helmet brow & sheen
   if (armorColor) {
     px(ctx, 4, 2 + bob, 8, 2, armorColor)
-    px(ctx, 5, 2 + bob, 3, 1, '#ffffff99')
+    px(ctx, 5, 2 + bob, 3, 1, '#eeeeee')
   }
 
   // Adventurer tunic torso + arms swinging opposite legs + belt buckle
   px(ctx, 3, 8 + bob, 10, 4, P.outline)
-  px(ctx, 4, 8 + bob, 8, 4, body)
-  px(ctx, 5, 8 + bob, 3, 2, '#ffffff2e') // shoulder highlight
-  px(ctx, 4, 11 + bob, 8, 1, '#2c221b') // leather belt
-  px(ctx, 7, 11 + bob, 2, 1, '#e8c45a') // belt buckle
+  px(ctx, 4, 8 + bob, 8, 4, '#eeeeee')
+  px(ctx, 5, 8 + bob, 3, 2, '#ffffffff') // shoulder highlight
+  px(ctx, 4, 11 + bob, 8, 1, '#ffffffff') // leather belt
+  px(ctx, 7, 11 + bob, 2, 1, '#ffffffff') // belt buckle
 
   // Swinging arms / hands
   const armL = 9 + bob - leftStep

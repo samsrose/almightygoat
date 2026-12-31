@@ -409,7 +409,7 @@ export function App() {
     const res = await playerAccount.copyInviteLink({
       world: roomLabel.startsWith('world-') ? roomLabel : undefined,
       room: roomLabel.startsWith('room-') ? roomLabel.slice(5) : undefined,
-      mode: engine?.mode ?? 'survival',
+      mode: 'survival',
     })
     showToast(res.ok ? 'Invite link copied' : res.url)
   }
@@ -459,7 +459,6 @@ export function App() {
           playerName={titleName}
           profile={progress.profile}
           loadingSlot={loadingWorld ?? (discordPending ? 'discord' : null)}
-          boardsKey={`${accountState.ready ? accountState.player.userId : 'anon'}:${progress.scoresVersion}`}
           initialRoom={
             accountState.params.room
               ? `room-${accountState.params.room}`
@@ -474,17 +473,10 @@ export function App() {
               ? '/api/discord/login'
               : undefined
           }
-          initialMode={
-            accountState.params.mode === 'score_rush' ||
-            accountState.params.mode === 'creative' ||
-            accountState.params.mode === 'survival'
-              ? accountState.params.mode
-              : undefined
-          }
           theme={theme}
           onToggleTheme={toggleTheme}
-          onPlayPublic={(mode) => void startSharedWorld('world-main', mode)}
-          onPlayPrivate={(code, mode) => void startSharedWorld(`room-${code}`, mode)}
+          onPlayPublic={(worldId) => void startSharedWorld(worldId, 'survival')}
+          onPlayPrivate={(code) => void startSharedWorld(`room-${code}`, 'survival')}
           onChangeName={(name) => {
             if (titleNameFromDiscord || name.trim() === playerAccount.getState().player.displayName) return
             renamingRef.current = playerAccount.setDisplayName(name)

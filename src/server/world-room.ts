@@ -15,15 +15,18 @@ import {
   PATCH_RATE,
   STEP_RATE,
   type ServerMessages,
+  type SharedMode,
 } from '../net/room-protocol'
 import { PlayerInput, PlayerView, WorldState } from '../net/world-state'
 import type { SessionPlayer } from './api/index'
+import type { RealmPresence } from './realm-presence'
 import { WorldStore, worldKey } from './world-store'
 import { describePrivateState, syncFurniture, syncPlayer, syncWorld } from './world-sync'
 
 export interface WorldRoomServices {
   store: WorldStore
   authenticate: (token: string, context: AuthContext) => Promise<SessionPlayer | null>
+  realms: RealmPresence
 }
 
 const MAX_PLAYERS = 32
@@ -58,7 +61,7 @@ interface Visitor {
 /** Worlds that are open or still saving, so no world ever runs twice at once. */
 const openWorlds = new Map<string, { closing: Promise<void> | null }>()
 
-export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
+export function createWorldRoom({ store, authenticate, realms }: WorldRoomServices) {
   return class WorldRoom extends Room<{ state: WorldState; client: GameClient; input: PlayerInput }> {
     state = new WorldState()
     maxClients = MAX_PLAYERS
@@ -71,6 +74,8 @@ export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
 
     private engine!: GameEngine
     private openKey = ''
+    private worldId = ''
+    private mode: SharedMode = 'survival'
     private storageKey: string | null = null
     private readonly visitors = new Map<string, Visitor>()
     private readonly visitorBySeat = new Map<PlayerSeat, Visitor>()
@@ -131,6 +136,8 @@ export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
       const options = joinOptions.safeParse(rawOptions)
       if (!options.success) throw new ServerError(400, 'Unknown world.')
       const { worldId, mode } = options.data
+      this.worldId = worldId
+      this.mode = mode
       await this.claimWorld(`${mode}:${worldId}`)
 
       try {
@@ -154,6 +161,7 @@ export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
       }
 
       this.trackFurniture()
+      this.publishPlayers()
       syncWorld(this.state, this.engine)
       this.setFixedTimestep(({ dt }) => this.step(dt), STEP_RATE)
       this.clock.setInterval(() => void this.save({ players: false }), SAVE_TILES_EVERY_SEC * 1000)
@@ -217,6 +225,7 @@ export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
       }
       this.visitors.set(client.sessionId, visitor)
       this.visitorBySeat.set(seat, visitor)
+      this.publishPlayers()
       const view = new PlayerView()
       syncPlayer(view, this.engine, seat)
       this.state.players.set(client.sessionId, view)
@@ -243,6 +252,7 @@ export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
       // Already gone when the same account took over from another connection.
       if (!visitor) return
       this.forget(visitor)
+      this.publishPlayers()
       this.engine.removePlayer(visitor.seat)
       await this.enqueueSave(() => store.savePlayer(this.engine, visitor.seat, visitor.player))
     }
@@ -254,6 +264,7 @@ export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
       world.closing = done
       await done
       openWorlds.delete(this.openKey)
+      realms.set(this.mode, this.worldId, 0)
     }
 
     onUncaughtException(error: Error, method: string) {
@@ -266,6 +277,10 @@ export function createWorldRoom({ store, authenticate }: WorldRoomServices) {
       this.visitors.delete(visitor.client.sessionId)
       this.visitorBySeat.delete(visitor.seat)
       this.state.players.delete(visitor.client.sessionId)
+    }
+
+    private publishPlayers(): void {
+      realms.set(this.mode, this.worldId, this.visitors.size)
     }
 
     private withSeat(client: GameClient, act: (seat: PlayerSeat) => void): void {

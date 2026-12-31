@@ -4,17 +4,17 @@ Top-down survival crafting in a 16×16 pixel world. Chop, mine, and craft better
 tools, build with ladders across nine stacked planes (from the Abyss up to the
 Citadel), and beat four multi-phase bosses.
 
-Play a tutorial, survival, creative, or a 10-minute Score Rush, solo or with
-friends in the shared public world or a private room.
+Play a tutorial or survival, solo or with friends in one of five public realms
+or a private room.
 
 The live game is at [webprojecthosting.com](https://webprojecthosting.com).
 
 ## Features
 
 - Canvas world with React menus
-- Solo play, a shared public world, and private rooms
+- Solo play, five public realms, and private rooms
 - Saved worlds, guest progress, and Discord sign-in
-- Leaderboards for score, Score Rush, bosses, depth, and days survived
+- Leaderboards for score, bosses, depth, and days survived
 - Optional Discord Activity, so a voice channel can share one private room
 
 ## Run locally
@@ -70,8 +70,7 @@ outside each board’s range.
 
 Shared worlds run on the server. Browsers send player actions; the server
 decides movement, blocks, creatures, bosses, crafting, and scores. A dropped
-player can reconnect for a short time. Score Rush worlds start fresh and are
-not saved.
+player can reconnect for a short time.
 
 ## Discord
 

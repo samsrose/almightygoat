@@ -8,7 +8,7 @@ export const WORLD_ROOM = 'world'
 
 export const WORLD_ID_RE = /^(room-[A-Z0-9]{4,8}|world-[a-z0-9-]{2,24})$/
 
-export const SHARED_MODES = ['survival', 'score_rush', 'creative'] as const
+export const SHARED_MODES = ['survival'] as const
 export type SharedMode = Extract<GameMode, (typeof SHARED_MODES)[number]>
 
 /** Simulation steps per second. Browsers send one input per step. */

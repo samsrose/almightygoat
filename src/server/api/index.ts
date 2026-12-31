@@ -2,8 +2,11 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { checkBoardValue, isBoardId, LEADERBOARD_LIMIT, type BoardId } from '../../game/leaderboards'
 import { normalizeProfile, SLOT_RE } from '../../game/profile'
+import { PUBLIC_REALMS } from '../../game/realms'
 import { isPrivateSlot } from '../../game/save'
+import type { SharedMode } from '../../net/room-protocol'
 import type { GameDatabase, SqlStatement } from '../database'
+import type { RealmPresence } from '../realm-presence'
 import { mergeGuestIntoAccount } from './merge-guest'
 import {
   mergeStoredProfile,
@@ -30,6 +33,8 @@ export interface ServerEnv {
   DISCORD_BOT_TOKEN?: string
   /** App Public Key (hex) from the Developer Portal; verifies signed /api/discord/interactions requests. */
   DISCORD_PUBLIC_KEY?: string
+  /** Live public-realm player counts. Absent in API-only tests, which then report empty realms. */
+  realms?: RealmPresence
 }
 
 export interface SessionPlayer {
@@ -705,6 +710,22 @@ export function createApi(env: ServerEnv, options?: CreateApiOptions) {
     })
     if (!exchanged) return c.json({ error: 'Discord login failed.' }, 502)
     return c.json({ access_token: exchanged.accessToken })
+  })
+
+  app.get('/api/realms', (c) => {
+    const modeParam = c.req.query('mode') ?? 'survival'
+    if (modeParam !== 'survival') {
+      return c.json({ error: 'Unknown mode.' }, 400)
+    }
+    const mode = modeParam as SharedMode
+    return c.json({
+      mode,
+      realms: PUBLIC_REALMS.map((realm) => ({
+        id: realm.id,
+        name: realm.name,
+        players: env.realms?.count(mode, realm.id) ?? 0,
+      })),
+    })
   })
 
   app.get('/api/leaderboard', async (c) => {

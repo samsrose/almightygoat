@@ -43,7 +43,7 @@ export function emptyProfile(): PlayerProfile {
     v: PROFILE_VERSION,
     updatedAt: 0,
     tutorialDone: false,
-    bests: { global: 0, score_rush: 0, bosses: 0, depth: 0, days: 0 },
+    bests: { global: 0, bosses: 0, depth: 0, days: 0 },
     bossesDefeated: [],
     settings: { theme: 'dark', muted: false, music: true, at: 0 },
     worlds: {},
@@ -135,7 +135,6 @@ export function raiseBests(profile: PlayerProfile, mode: GameMode, seat: PlayerS
     raise('global', seat.actor.score)
     raise('days', seat.day)
   }
-  if (mode === 'score_rush' && seat.scoreRushDone) raise('score_rush', seat.scoreRushFinalScore)
   raise('depth', -seat.telemetry.deepestPlaneReached)
   for (const kind of seat.telemetry.bossesSlain) {
     if (!profile.bossesDefeated.includes(kind)) {

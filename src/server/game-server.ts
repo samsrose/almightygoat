@@ -5,6 +5,7 @@ import { WORLD_ROOM } from '../net/room-protocol'
 import { createApi, isAllowedPage, type ServerEnv, type SessionPlayer } from './api/index'
 import { createGameSessionStore, resolveExpectedOrigin } from './api/sessions'
 import { GameTransport } from './colyseus-transport'
+import { RealmPresence } from './realm-presence'
 import { createWorldRoom } from './world-room'
 import { WorldStore } from './world-store'
 
@@ -30,7 +31,8 @@ function createAuthenticator(env: ServerEnv) {
 
 /** Starts listening. `stop` closes every world after saving it. */
 export async function startGameServer({ env, port, hostname = '0.0.0.0' }: GameServerOptions) {
-  const api = createApi(env)
+  const realms = new RealmPresence()
+  const api = createApi({ ...env, realms })
   const transport = new GameTransport({
     fallback: (request) => api.fetch(request),
     isAllowedOrigin: (request) => isAllowedPage(request, env),
@@ -38,6 +40,7 @@ export async function startGameServer({ env, port, hostname = '0.0.0.0' }: GameS
   const WorldRoom = createWorldRoom({
     store: new WorldStore(env.db),
     authenticate: createAuthenticator(env),
+    realms,
   })
   const server = defineServer({
     rooms: { [WORLD_ROOM]: defineRoom(WorldRoom).filterBy(['worldId', 'mode']) },

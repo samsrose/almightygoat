@@ -29,11 +29,9 @@ interface StoredWorldState {
   dayTime01: number
 }
 
-/** Where a world's blocks live, or null for Score Rush, which starts fresh every time. */
-export function worldKey(worldId: string, mode: SharedMode): string | null {
-  if (mode === 'score_rush') return null
-  // Survival keeps the plain id it has always used, so existing worlds carry on.
-  return mode === 'survival' ? worldId : `${mode}:${worldId}`
+/** Where a world's blocks live. Survival keeps the plain id it has always used. */
+export function worldKey(worldId: string, _mode: SharedMode): string {
+  return worldId
 }
 
 export class WorldStore {
@@ -144,7 +142,7 @@ export class WorldStore {
     const profile = await mergeStoredProfile(this.db, player, normalizeProfile(gains), at)
 
     const owner = await scoreOwner(this.db, player)
-    for (const board of ['global', 'score_rush', 'depth', 'days'] as const) {
+    for (const board of ['global', 'depth', 'days'] as const) {
       const value = checkBoardValue(board, gains.bests[board])
       if (value !== null) await recordBest(this.db, owner, board, value, at)
     }

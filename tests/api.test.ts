@@ -12,6 +12,21 @@ describe('API Bearer Auth, Framing Headers, Discord Sign-in & Leaderboards', () 
       serveSite: serveTestSite,
     }
 
+    const realmsRes = await app.fetch(new Request('http://127.0.0.1:5189/api/realms?mode=survival'), env)
+    expect(realmsRes.status).toBe(200)
+    const realmsBody = (await realmsRes.json()) as { realms: Array<{ id: string; players: number }> }
+    expect(realmsBody.realms.map((realm) => realm.id)).toEqual([
+      'world-main',
+      'world-crystal',
+      'world-ember',
+      'world-frost',
+      'world-citadel',
+    ])
+    expect(realmsBody.realms.every((realm) => realm.players === 0)).toBe(true)
+    expect((await app.fetch(new Request('http://127.0.0.1:5189/api/realms?mode=tutorial'), env)).status).toBe(400)
+    expect((await app.fetch(new Request('http://127.0.0.1:5189/api/realms?mode=creative'), env)).status).toBe(400)
+    expect((await app.fetch(new Request('http://127.0.0.1:5189/api/realms?mode=score_rush'), env)).status).toBe(400)
+
     // 1. Health check, website responses & Framing headers
     const healthRes = await app.fetch(new Request('http://127.0.0.1:5189/healthz'), env)
     expect(healthRes.status).toBe(200)

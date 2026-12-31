@@ -19,12 +19,17 @@ The live game is the build on `main`.
 
 ### Changed
 
+- The landing screen lists five public Survival realms with live player counts. Hover a realm and choose Join. The old Join Public Realm button is gone.
+- The private-room button on the landing screen says Join Private Room.
 - The crafting menu shows recipes as a grid of item icons. Select a recipe to see its ingredients and craft it.
 - Lapis is now **Gems**. The Cave -2 plane name, quest text, item name, and pickup labels use the new name.
 - Starsteel is now **Goatsteel**. Bars, tools, and station descriptions use the new name.
 
 ### Removed
 
+- Creative and Score Rush are gone. Every game is Survival.
+- Leaderboards no longer appear on the landing screen. They are still in the in-game menu.
+- The Score Rush leaderboard is gone.
 - Creepers are gone. They no longer spawn, explode, or drop loot.
 
 ## 2026-12-30

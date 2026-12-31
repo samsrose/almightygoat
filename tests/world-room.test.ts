@@ -137,6 +137,56 @@ function findFreeTiles({ engine }: Player): Array<{ tx: number; ty: number }> {
   return free.sort((a, b) => a.distance - b.distance)
 }
 
+function starterChest(player: Player) {
+  const chest = player.engine.world.furniture.find((f) => f.id === 'furn_starter_chest')
+  if (!chest) throw new Error('Starter chest missing')
+  return chest
+}
+
+async function walkNear(player: Player, tx: number, ty: number, maxDist = 36): Promise<void> {
+  const targetX = tx * 16 + 8
+  const targetY = ty * 16 + 8
+  const deadline = Date.now() + 8000
+  while (Math.hypot(player.engine.player.x - targetX, player.engine.player.y - targetY) > maxDist) {
+    if (Date.now() > deadline) throw new Error(`Timed out walking to ${tx},${ty}`)
+    const dx = targetX - player.engine.player.x
+    const dy = targetY - player.engine.player.y
+    player.held.left = dx < -4
+    player.held.right = dx > 4
+    player.held.up = dy < -4
+    player.held.down = dy > 4
+    await sleep(40)
+  }
+  player.held.left = false
+  player.held.right = false
+  player.held.up = false
+  player.held.down = false
+  await sleep(80)
+}
+
+async function openChest(player: Player, chest: { id: string; tx: number; ty: number }): Promise<void> {
+  await walkNear(player, chest.tx, chest.ty)
+  player.session.click(chest.tx, chest.ty, 'right')
+  await until('the chest to open', () => player.events.some((e) => e.type === 'openChest' && e.chestId === chest.id))
+}
+
+async function takeFromChest(player: Player, itemId: string, needed: number): Promise<void> {
+  const chest = starterChest(player)
+  await openChest(player, chest)
+  const deadline = Date.now() + 5000
+  while (countOf(player, itemId) < needed) {
+    if (Date.now() > deadline) throw new Error(`Timed out taking ${itemId} from the starter chest`)
+    player.session.moveChestItem(chest.id, itemId, 'take')
+    await sleep(80)
+  }
+}
+
+async function craftWoodWalls(player: Player): Promise<void> {
+  await takeFromChest(player, 'wood', 6)
+  player.session.craft('wb_wood_wall')
+  await until('wood walls in the bag', () => countOf(player, 'wood_wall_item') > 0)
+}
+
 describe('Shared worlds', () => {
   test('refuses visitors without a valid session and worlds with bad names', async () => {
     const { origin } = await startServer()
@@ -150,6 +200,19 @@ describe('Shared worlds', () => {
     expect(await join('room-TEST1')).toBe(401)
     client.auth.token = await signIn(origin, 'ada')
     expect(await join('../etc')).toBe(400)
+  })
+
+  test('refuses creative and score rush rooms', async () => {
+    const { origin } = await startServer()
+    const client = new Client(`${origin}${COLYSEUS_PATH}`, { urlBuilder: (url) => url.toString() })
+    client.auth.token = await signIn(origin, 'ada')
+    const join = (mode: string) =>
+      client.joinOrCreate<WorldState>(WORLD_ROOM, { worldId: 'room-TEST1', mode }).then(
+        () => 'joined',
+        (error: { code: number }) => error.code,
+      )
+    expect(await join('creative')).toBe(400)
+    expect(await join('score_rush')).toBe(400)
   })
 
   test('lets the Discord Activity in, and no other site', async () => {
@@ -193,9 +256,10 @@ describe('Shared worlds', () => {
   test('blocks reach everyone and survive a server restart', async () => {
     const first = await startServer()
     const token = await signIn(first.origin, 'ada')
-    const ada = await play(first.origin, token, { mode: 'creative' })
-    const bob = await play(first.origin, await signIn(first.origin, 'bob'), { mode: 'creative' })
+    const ada = await play(first.origin, token)
+    const bob = await play(first.origin, await signIn(first.origin, 'bob'))
 
+    await craftWoodWalls(ada)
     await hold(ada, 'wood_wall_item')
     const { tx, ty } = findFreeTiles(ada)[0]!
     const { plane } = ada.engine.player
@@ -204,22 +268,22 @@ describe('Shared worlds', () => {
     expect(ada.engine.world.getTile(plane, tx, ty)).toBe(TileId.WOOD_WALL)
 
     // Someone joining later gets it too.
-    const eve = await play(first.origin, await signIn(first.origin, 'eve'), { mode: 'creative' })
+    const eve = await play(first.origin, await signIn(first.origin, 'eve'))
     expect(eve.engine.world.getTile(plane, tx, ty)).toBe(TileId.WOOD_WALL)
-    // Survival is a separate world.
-    const solo = await play(first.origin, token, { mode: 'survival' })
-    expect(solo.engine.world.getTile(plane, tx, ty)).not.toBe(TileId.WOOD_WALL)
+    // A different private room is a separate world.
+    const other = await play(first.origin, token, { worldId: 'room-TEST2' })
+    expect(other.engine.world.getTile(plane, tx, ty)).not.toBe(TileId.WOOD_WALL)
 
-    for (const player of [ada, bob, eve, solo]) player.stop()
+    for (const player of [ada, bob, eve, other]) player.stop()
     await first.stop()
     const second = await startServer(first.db, first.port)
-    const again = await play(second.origin, token, { mode: 'creative' })
+    const again = await play(second.origin, token)
     expect(again.engine.world.getTile(plane, tx, ty)).toBe(TileId.WOOD_WALL)
-  }, 20_000)
+  }, 25_000)
 
   test('unstuck moves the player two tiles to the right', async () => {
     const { origin } = await startServer()
-    const ada = await play(origin, await signIn(origin, 'ada'), { mode: 'creative' })
+    const ada = await play(origin, await signIn(origin, 'ada'))
     const startX = ada.engine.player.x
     const startY = ada.engine.player.y
     ada.session.unstuck()
@@ -252,32 +316,22 @@ describe('Shared worlds', () => {
 
   test('a chest is shared: what one player puts in, another takes out', async () => {
     const { origin } = await startServer()
-    const ada = await play(origin, await signIn(origin, 'ada'), { mode: 'creative' })
-    const bob = await play(origin, await signIn(origin, 'bob'), { mode: 'creative' })
-    if (countOf(ada, 'chest') === 0) ada.session.craft('wb_chest')
-    await hold(ada, 'chest')
-    const { tx, ty } = findFreeTiles(ada)[0]!
-    ada.session.click(tx, ty, 'right')
+    const ada = await play(origin, await signIn(origin, 'ada'))
+    const bob = await play(origin, await signIn(origin, 'bob'))
+    const chest = starterChest(ada)
     const chestSeenBy = (player: Player) =>
-      player.engine.world.furniture.find((f) => f.type === 'chest' && f.tx === tx && f.ty === ty)
-    await until('both to see the chest', () => Boolean(chestSeenBy(ada) && chestSeenBy(bob)))
-
-    const chestId = chestSeenBy(ada)!.id
-    const open = async (player: Player) => {
-      player.session.click(tx, ty, 'right')
-      await until('the chest to open', () => player.events.some((e) => e.type === 'openChest' && e.chestId === chestId))
-    }
-    await open(ada)
-    await open(bob)
+      player.engine.world.furniture.find((f) => f.id === chest.id)
+    await openChest(ada, chest)
+    await openChest(bob, chest)
     const inChest = (player: Player) =>
-      (chestSeenBy(player)?.chestItems ?? []).find((it) => it.id === 'wood_wall_item')?.count ?? 0
-    const [chestBefore, adaBefore, bobBefore] = [inChest(ada), countOf(ada, 'wood_wall_item'), countOf(bob, 'wood_wall_item')]
-    ada.session.moveChestItem(chestId, 'wood_wall_item', 'put')
-    await until('Bob to see the walls', () => inChest(bob) > chestBefore)
+      (chestSeenBy(player)?.chestItems ?? []).find((it) => it.id === 'apple')?.count ?? 0
+    const [chestBefore, adaBefore, bobBefore] = [inChest(ada), countOf(ada, 'apple'), countOf(bob, 'apple')]
+    ada.session.moveChestItem(chest.id, 'apple', 'put')
+    await until('Bob to see the apples', () => inChest(bob) > chestBefore)
     const moved = inChest(bob) - chestBefore
-    expect(countOf(ada, 'wood_wall_item')).toBe(adaBefore - moved)
-    bob.session.moveChestItem(chestId, 'wood_wall_item', 'take')
-    await until('Bob to have it', () => countOf(bob, 'wood_wall_item') > bobBefore)
+    expect(countOf(ada, 'apple')).toBe(adaBefore - moved)
+    bob.session.moveChestItem(chest.id, 'apple', 'take')
+    await until('Bob to have it', () => countOf(bob, 'apple') > bobBefore)
     await until('Ada to see it leave', () => inChest(ada) === inChest(bob))
   })
 
@@ -340,6 +394,39 @@ describe('Shared worlds', () => {
     expect(newer.engine.remotePeers.size).toBe(0)
     newer.session.sendChat('still here')
     await until('the newer window to work', () => newer.engine.chat.some((m) => m.text === 'still here'))
+  })
+
+  test('public realm player counts follow who is in each world', async () => {
+    const { origin } = await startServer()
+    const empty = (await (await fetch(`${origin}/api/realms?mode=survival`)).json()) as {
+      realms: Array<{ id: string; players: number }>
+    }
+    expect(empty.realms.find((realm) => realm.id === 'world-main')?.players).toBe(0)
+
+    const ada = await play(origin, await signIn(origin, 'ada'), { worldId: 'world-main' })
+    const bob = await play(origin, await signIn(origin, 'bob'), { worldId: 'world-crystal' })
+    const live = (await (await fetch(`${origin}/api/realms?mode=survival`)).json()) as {
+      realms: Array<{ id: string; players: number }>
+    }
+    expect(live.realms.find((realm) => realm.id === 'world-main')?.players).toBe(1)
+    expect(live.realms.find((realm) => realm.id === 'world-crystal')?.players).toBe(1)
+    expect(live.realms.find((realm) => realm.id === 'world-ember')?.players).toBe(0)
+
+    ada.stop()
+    bob.stop()
+    const deadline = Date.now() + 5000
+    let cleared = false
+    while (Date.now() < deadline) {
+      const after = (await (await fetch(`${origin}/api/realms?mode=survival`)).json()) as {
+        realms: Array<{ id: string; players: number }>
+      }
+      if (after.realms.every((realm) => realm.players === 0)) {
+        cleared = true
+        break
+      }
+      await sleep(40)
+    }
+    expect(cleared).toBe(true)
   })
 
   test('players return by themselves after a server restart', async () => {

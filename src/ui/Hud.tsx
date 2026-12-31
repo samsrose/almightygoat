@@ -19,7 +19,6 @@ import {
   Send,
   Sun,
   Sword,
-  Timer,
   Trophy,
   Users,
   Volume2,
@@ -29,6 +28,7 @@ import {
 } from 'lucide-react'
 import type { GameEngine } from '../game/engine'
 import { getItemDef } from '../game/items'
+import { sharedWorldLabel } from '../game/realms'
 import { BOSS_LEVEL, MAX_PLAYER_LEVEL, xpProgress01, xpToNext } from '../game/levels'
 import type { GameRenderer } from '../game/renderer'
 import { formatPlaneLabel, PLANE_META } from '../game/types'
@@ -228,21 +228,6 @@ export function Hud(props: {
           <span className="fb-mono" style={{ color: '#ffe156' }}>
             Score {player.score}
           </span>
-          {engine.mode === 'score_rush' && (
-            <span
-              className="fb-mono"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                color: '#ff7d6b',
-              }}
-            >
-              <Timer size={14} />
-              {Math.floor(engine.scoreRushRemainingSec / 60)}:
-              {String(Math.floor(engine.scoreRushRemainingSec % 60)).padStart(2, '0')}
-            </span>
-          )}
         </div>
 
         <div
@@ -510,14 +495,14 @@ export function Hud(props: {
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                maxWidth: 64,
+                maxWidth: 88,
               }}
             >
               {engine.mode === 'tutorial'
                 ? 'Tutorial'
                 : !props.isMultiplayer
                   ? 'Solo'
-                  : props.roomLabel}
+                  : sharedWorldLabel(props.roomLabel)}
             </span>
             <span
               style={{

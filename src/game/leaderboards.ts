@@ -1,6 +1,6 @@
 // The boards Adventures of the Almighty really records. Shared by the server (bounds) and the client (labels).
 
-export type BoardId = 'global' | 'score_rush' | 'bosses' | 'depth' | 'days'
+export type BoardId = 'global' | 'bosses' | 'depth' | 'days'
 
 export interface BoardDef {
   id: BoardId
@@ -17,7 +17,6 @@ export const LEADERBOARD_LIMIT = 10
 
 export const BOARDS: readonly BoardDef[] = [
   { id: 'global', label: 'Score', ranks: 'Best score in a survival world', max: 2_000_000 },
-  { id: 'score_rush', label: 'Rush', ranks: 'Best 10-minute Score Rush', max: 60_000 },
   { id: 'bosses', label: 'Bosses', ranks: 'Bosses defeated (of 4)', max: 4 },
   { id: 'depth', label: 'Depth', ranks: 'Deepest plane reached', max: 5 },
   { id: 'days', label: 'Days', ranks: 'Days survived in one world', max: 20_000 },

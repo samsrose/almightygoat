@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Pencil, Pickaxe, Play, Swords, Tag, Trophy, Users } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Pencil, Tag, Users } from 'lucide-react'
 import type { PlayerProfile, WorldSummary } from '../game/profile'
-import { formatPlaneLabel, type GameMode, type PlaneId } from '../game/types'
-import { Leaderboards } from './Leaderboards'
-import { FbButton, FbSegmented } from './primitives'
+import { PUBLIC_REALMS } from '../game/realms'
+import { formatPlaneLabel, type PlaneId } from '../game/types'
+import { RealmList } from './RealmList'
+import { FbButton } from './primitives'
 import { TitleBackdrop } from './TitleBackdrop'
 
 function randomRoomCode(): string {
@@ -19,11 +20,13 @@ function describeWorld(w: WorldSummary | undefined): string | null {
   return parts.join(' · ')
 }
 
-const MODES: ReadonlyArray<{ id: Exclude<GameMode, 'tutorial'>; label: string; icon: ReactNode }> = [
-  { id: 'survival', label: 'Survival', icon: <Swords size={14} /> },
-  { id: 'creative', label: 'Creative', icon: <Pickaxe size={14} /> },
-  { id: 'score_rush', label: 'Score Rush', icon: <Trophy size={14} /> },
-]
+function savedPublicRealm(profile: PlayerProfile): { name: string; progress: string } | null {
+  for (const realm of PUBLIC_REALMS) {
+    const progress = describeWorld(profile.worlds[`survival.${realm.id}`])
+    if (progress) return { name: realm.name, progress }
+  }
+  return null
+}
 
 export function TitleOverlay(props: {
   /** The name the player chose (as typed), not the lowercased handle. */
@@ -36,20 +39,14 @@ export function TitleOverlay(props: {
   discordLoginUrl?: string
   profile: PlayerProfile
   loadingSlot: string | null
-  /** Refetch key for the leaderboards (scores posted, session ready). */
-  boardsKey: string
   initialRoom?: string
-  initialMode?: GameMode
   theme: 'dark' | 'light'
   onToggleTheme: () => void
-  onPlayPublic: (mode: Exclude<GameMode, 'tutorial'>) => void
-  onPlayPrivate: (code: string, mode: Exclude<GameMode, 'tutorial'>) => void
+  onPlayPublic: (worldId: string) => void
+  onPlayPrivate: (code: string) => void
   onChangeName: (name: string) => void
   onRequestFullscreen: () => void
 }) {
-  const [soloMode, setSoloMode] = useState<Exclude<GameMode, 'tutorial'>>(
-    props.initialMode && props.initialMode !== 'tutorial' ? props.initialMode : 'survival',
-  )
   const [joinCode, setJoinCode] = useState(
     props.initialRoom?.startsWith('room-') ? props.initialRoom.slice(5) : '',
   )
@@ -74,22 +71,21 @@ export function TitleOverlay(props: {
     props.onChangeName(editingName)
   }
 
-  const handlePlayPublic = () => {
+  const handlePlayPublic = (worldId: string) => {
     commitName()
-    props.onPlayPublic(soloMode)
+    props.onPlayPublic(worldId)
   }
 
   const handleJoinPrivate = () => {
     commitName()
     const clean = joinCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)
     const code = clean.length >= 4 ? clean : randomRoomCode()
-    props.onPlayPrivate(code, soloMode)
+    props.onPlayPrivate(code)
   }
 
   const hasCode = joinCode.trim().length >= 4
-  const publicWorld = soloMode === 'score_rush' ? undefined : props.profile.worlds[`${soloMode}.world-main`]
   const busy = props.loadingSlot !== null
-  const progress = describeWorld(publicWorld)
+  const savedRealm = savedPublicRealm(props.profile)
 
   return (
     <div className="mb-title-screen">
@@ -112,20 +108,17 @@ export function TitleOverlay(props: {
       <div className="mb-home-grid">
         <div className="fb-dialog mb-home-card">
           <p className="mb-blurb">
-            Welcome to the Goat World. Join the public realm, or make a private room and send
-            the code to friends to play together.
+            Welcome to the Goat World. Pick a public realm on the right, or make a private room
+            and send the code to friends to play together.
           </p>
           <div className="fb-divider" />
 
-          <FbSegmented options={MODES} value={soloMode} onChange={setSoloMode} fullWidth />
-          <FbButton variant="primary" size="lg" style={{ width: '100%' }} onClick={handlePlayPublic} disabled={busy}>
-            <Play size={16} fill="currentColor" />
-            <span>{busy ? 'Loading…' : 'Join Public Realm'}</span>
-          </FbButton>
-          {progress && (
+          {savedRealm && (
             <div className="mb-world-line">
               <span aria-hidden="true">✦</span>
-              <span>Your realm progress · {progress}</span>
+              <span>
+                {savedRealm.name} · {savedRealm.progress}
+              </span>
               <span aria-hidden="true">✦</span>
             </div>
           )}
@@ -146,7 +139,7 @@ export function TitleOverlay(props: {
             </label>
             <FbButton variant="secondary" size="lg" style={{ flex: 1, minWidth: 0 }} onClick={handleJoinPrivate} disabled={busy}>
               <Users size={15} />
-              <span>{hasCode ? `Join ${joinCode.trim()}` : 'Create Private Room'}</span>
+              <span>{hasCode ? `Join ${joinCode.trim()}` : 'Join Private Room'}</span>
             </FbButton>
           </div>
 
@@ -199,7 +192,7 @@ export function TitleOverlay(props: {
         </div>
 
         <div className="fb-dialog mb-home-card">
-          <Leaderboards refreshKey={props.boardsKey} />
+          <RealmList busy={busy} onJoin={handlePlayPublic} />
         </div>
       </div>
     </div>

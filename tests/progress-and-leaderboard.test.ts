@@ -72,7 +72,7 @@ describe('leaderboard submissions', () => {
       ['global', 12.5],
       ['global', '900'],
       ['global', 2_000_001],
-      ['score_rush', 60_001],
+      ['score_rush', 1200],
       ['bosses', 5],
       ['depth', 6],
       ['days', 20_001],
@@ -81,7 +81,7 @@ describe('leaderboard submissions', () => {
       const res = await call('POST', '/api/leaderboard', { token: a.token, body: { board, score } })
       expect(res.status).toBe(400)
     }
-    for (const [board, score] of [['bosses', 4], ['depth', 5], ['days', 3], ['score_rush', 1200]] as const) {
+    for (const [board, score] of [['bosses', 4], ['depth', 5], ['days', 3]] as const) {
       const res = await call('POST', '/api/leaderboard', { token: a.token, body: { board, score } })
       expect(res.status).toBe(200)
     }
