@@ -195,6 +195,10 @@ export function TitleOverlay(props: {
           <RealmList busy={busy} onJoin={handlePlayPublic} />
         </div>
       </div>
+      <nav className="mb-legal-links" aria-label="Legal">
+        <a href="/tos">Terms of Service</a>
+        <a href="/pp">Privacy Policy</a>
+      </nav>
     </div>
   )
 }

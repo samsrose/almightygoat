@@ -8,6 +8,8 @@ Play a tutorial or survival, solo or with friends in one of five public realms
 or a private room.
 
 The live game is at [webprojecthosting.com](https://webprojecthosting.com).
+[Terms of Service](https://webprojecthosting.com/tos) and the
+[Privacy Policy](https://webprojecthosting.com/pp) are on the same site.
 
 ## Features
 
