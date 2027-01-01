@@ -26,6 +26,10 @@ The live game is the build on `main`.
 - Lapis is now **Gems**. The Cave -2 plane name, quest text, item name, and pickup labels use the new name.
 - Starsteel is now **Goatsteel**. Bars, tools, and station descriptions use the new name.
 
+### Fixed
+
+- The goat player sprite no longer leaves unused tunic and hair values, so the project typechecks again.
+
 ### Removed
 
 - Creative and Score Rush are gone. Every game is Survival.

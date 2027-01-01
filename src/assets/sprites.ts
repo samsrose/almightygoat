@@ -1056,8 +1056,8 @@ function createFurnitureSprite(type: FurnitureType): SpriteCanvas | null {
 }
 
 function createHeroSprite(
-  tunic: string,
-  hair: string,
+  _tunic: string,
+  _hair: string,
   dir: Direction,
   frame: number,
   armorColor: string | null,
@@ -1066,7 +1066,6 @@ function createHeroSprite(
   if (!c) return {} as SpriteCanvas
   const { canvas, ctx } = c
   const P = PALETTE
-  const body = armorColor ?? tunic
   const f = frame & 3
   // 4-frame smooth stride cycle: 0 = stand, 1 = left stride, 2 = stand, 3 = right stride
   const leftStep = f === 1 ? 1 : f === 3 ? -1 : 0
