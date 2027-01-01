@@ -1727,6 +1727,30 @@ button:disabled,
   color: #f4f4ec;
 }
 
+/* ---------- Browser visit: play from Discord ---------- */
+.mb-discord-only {
+  justify-content: center;
+}
+
+.mb-discord-only-card {
+  width: min(420px, calc(100% - 28px));
+  padding: 28px 22px;
+  text-align: center;
+}
+
+.mb-discord-only-card h1 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.2;
+  color: #ffe156;
+}
+
+.mb-discord-only .mb-legal-links {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(26, 11, 46, 0.78);
+}
+
 /* ---------- Legal pages and landing links ---------- */
 .mb-legal-links {
   display: flex;

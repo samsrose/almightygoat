@@ -7,9 +7,10 @@ Citadel), and beat four multi-phase bosses.
 Play a tutorial or survival, solo or with friends in one of five public realms
 or a private room.
 
-The live game is at [webprojecthosting.com](https://webprojecthosting.com).
+Play from Discord. Opening [webprojecthosting.com](https://webprojecthosting.com)
+in a web browser shows “Please use discord”.
 [Terms of Service](https://webprojecthosting.com/tos) and the
-[Privacy Policy](https://webprojecthosting.com/pp) are on the same site.
+[Privacy Policy](https://webprojecthosting.com/pp) stay on the same site.
 
 ## Features
 
@@ -17,7 +18,7 @@ The live game is at [webprojecthosting.com](https://webprojecthosting.com).
 - Solo play, five public realms, and private rooms
 - Saved worlds, guest progress, and Discord sign-in
 - Leaderboards for score, bosses, depth, and days survived
-- Optional Discord Activity, so a voice channel can share one private room
+- Discord Activity play, so a voice channel can share one private room
 
 ## Run locally
 
@@ -28,14 +29,15 @@ bun install
 bun run dev
 ```
 
-Open [http://127.0.0.1:5189](http://127.0.0.1:5189). The local server accepts
-writes only from its own address, so use `127.0.0.1`.
+A normal browser visit to [http://127.0.0.1:5189](http://127.0.0.1:5189) shows
+“Please use discord”. To play locally, open
+[http://127.0.0.1:5189/?frame_id=local](http://127.0.0.1:5189/?frame_id=local).
+The local server accepts writes only from its own address, so use `127.0.0.1`.
 
 `bun run dev` starts the page and the game server together. The page proxies
 `/api` and `/colyseus` to that server. Local data is stored under `data/`.
 
-Discord sign-in is optional for local play. Copy `.env.example` to `.env` if you
-want to try it.
+Copy `.env.example` to `.env` if you want Discord sign-in while testing.
 
 ```sh
 bun run test
@@ -76,8 +78,8 @@ player can reconnect for a short time.
 
 ## Discord
 
-The game can run as a Discord Activity and can also offer **Sign in with
-Discord** on the website. Discord credentials belong in `.env` (see
+The game is meant to be played as a Discord Activity. A web browser visit
+shows “Please use discord”. Discord credentials belong in `.env` (see
 `.env.example`) and stay on the server.
 
 To enable Discord for your own copy:
